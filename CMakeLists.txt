@@ -298,11 +298,18 @@ function(fzgx_decomp_sources out_var)
     set(${out_var} "${result}" PARENT_SCOPE)
 endfunction()
 
+# Stub boot_picture_image.inc for src/dol/av/boot_picture.c (matches upstream hostlink.py).
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/assets")
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/generated/assets/boot_picture_image.inc")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/assets/boot_picture_image.inc" "0\n")
+endif()
+
 # Shared compile environment for decomp TUs and the native SDK: upstream's own host-C11 headers
 # in FZGX_DECOMP_DIR/include plus mwcc_shim.h force-included for MWCC intrinsics and port helpers.
 set(FZGX_DECOMP_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${FZGX_DECOMP_DIR}/include"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
 set(FZGX_DECOMP_SHIM "${CMAKE_CURRENT_SOURCE_DIR}/include/fzgx_port/mwcc_shim.h")
 # Decomp code is not ours to restyle; only 64-bit/ABI hazards are fatal.
@@ -322,6 +329,8 @@ if(MSVC)
 else()
     target_compile_options(fzgx_decomp_env INTERFACE
         "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${FZGX_DECOMP_SHIM}>"
+        "$<$<COMPILE_LANGUAGE:C>:-fno-strict-aliasing>"
+        "$<$<COMPILE_LANGUAGE:C>:-fno-common>"
         "$<$<COMPILE_LANGUAGE:C>:${FZGX_DECOMP_GNU_ERROR_FLAGS}>"
     )
 
@@ -365,6 +374,37 @@ fzgx_apply_warnings(fzgx_sdk)
 fzgx_decomp_sources(FZGX_DECOMP_DOL_SOURCES
     src/dol/arc.c
     src/dol/pad/Padclamp.c
+    src/dol/os/heap.c
+    src/dol/lg/lg_view.c
+    src/dol/mtx/mtx.c
+    src/dol/mtx/mtx44.c
+    src/dol/render/render_clear.c
+    src/dol/render/render_util.c
+    src/dol/perf/perf.c
+    src/dol/perf/perfdraw.c
+    src/dol/av/avcopy.c
+    src/dol/av/avdisp.c
+    src/dol/av/avfile.c
+    src/dol/av/avframe.c
+    src/dol/av/avload.c
+    src/dol/av/avmaterial.c
+    src/dol/av/avsupport.c
+    src/dol/av/avsystem.c
+    src/dol/av/boot_picture.c
+    src/dol/av/gxcache.c
+    src/dol/av/gxutil.c
+    src/dol/av/mathutil.c
+    src/dol/av/mathutil_quat.c
+    src/dol/av/mathutil_vec.c
+    src/dol/gx/GXAttr.c
+    src/dol/gx/GXBump.c
+    src/dol/gx/GXDraw.c
+    src/dol/gx/GXGeometry.c
+    src/dol/gx/GXLight.c
+    src/dol/gx/GXPixel.c
+    src/dol/gx/GXStubs.c
+    src/dol/gx/GXTev.c
+    src/dol/gx/GXTransform.c
 )
 add_library(fzgx_decomp STATIC
     ${FZGX_DECOMP_DOL_SOURCES}
@@ -372,18 +412,48 @@ add_library(fzgx_decomp STATIC
 )
 target_link_libraries(fzgx_decomp PUBLIC fzgx_decomp_env fzgx_sdk)
 
-# main_rel TUs compiled natively (docs/MAIN_REL_STATUS.md, target main_rel_status).
-if(NOT MSVC)
-    fzgx_decomp_sources(FZGX_MAIN_REL_SOURCES
-        src/rel/main_rel/alloc.c
-        src/rel/main_rel/bg_tow.c
-        src/rel/main_rel/car_test_b.c
-        src/rel/main_rel/light.c
-        src/rel/main_rel/objput.c
-        src/rel/main_rel/ranking_c.c
+# Helper to compile a decomp .rel module statically with uniquely renamed _prolog/_epilog/_unresolved.
+function(fzgx_add_decomp_module target mod_name rel_dir)
+    file(GLOB abs_sources CONFIGURE_DEPENDS "${FZGX_DECOMP_DIR}/src/rel/${rel_dir}/*.c")
+    list(SORT abs_sources)
+    set(rel_sources "")
+    foreach(abs_path IN LISTS abs_sources)
+        file(RELATIVE_PATH rel_path "${FZGX_DECOMP_DIR}" "${abs_path}")
+        list(APPEND rel_sources "${rel_path}")
+    endforeach()
+    fzgx_decomp_sources(resolved_sources ${rel_sources})
+    add_library(${target} STATIC ${resolved_sources})
+    target_compile_definitions(${target} PRIVATE
+        "_prolog=fzgx_rel_${mod_name}_prolog"
+        "_epilog=fzgx_rel_${mod_name}_epilog"
+        "_unresolved=fzgx_rel_${mod_name}_unresolved"
     )
-    add_library(fzgx_main_rel STATIC ${FZGX_MAIN_REL_SOURCES})
-    target_link_libraries(fzgx_main_rel PUBLIC fzgx_decomp)
+    target_link_libraries(${target} PUBLIC fzgx_decomp)
+endfunction()
+
+# Compile main_rel + all 13 remaining gameplay .rel modules statically.
+if(NOT MSVC)
+    fzgx_add_decomp_module(fzgx_main_rel main_rel main_rel)
+    set(FZGX_GAMEPLAY_REL_MODULES
+        title
+        sel
+        customize
+        option
+        story
+        replay
+        profile
+        pilotpoint
+        interview
+        winning
+        car_colchg
+        movie
+        movie_module
+    )
+    set(FZGX_ALL_REL_TARGETS fzgx_main_rel)
+    foreach(rel_mod IN LISTS FZGX_GAMEPLAY_REL_MODULES)
+        fzgx_add_decomp_module("fzgx_rel_${rel_mod}" "${rel_mod}" "${rel_mod}")
+        list(APPEND FZGX_ALL_REL_TARGETS "fzgx_rel_${rel_mod}")
+    endforeach()
 endif()
 
 # Native boot path (main.dol game_main.c equivalent): SDK init in retail order, then main_rel.

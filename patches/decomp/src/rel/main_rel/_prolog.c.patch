@@ -1,0 +1,20 @@
+--- a/src/rel/main_rel/_prolog.c
++++ b/src/rel/main_rel/_prolog.c
+@@ -772,7 +772,7 @@ void main_load_car_data(void) {
+                     *dst = PPC_LWBRX(machine, w * 4);
+                 }
+             }
+-            machine[0] = (u32)name;
++            ((MachineParameterRecord *)machine)->name = name;
+             name += strlen(name) + 1;
+         }
+ 
+@@ -788,7 +788,7 @@ void main_load_car_data(void) {
+                         *dst = PPC_LWBRX(part, w * 4);
+                     }
+                 }
+-                part[0] = (u32)name;
++                ((MachineParameterRecord *)part)->name = name;
+             }
+         }
+ 

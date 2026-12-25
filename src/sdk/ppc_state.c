@@ -7,6 +7,9 @@
 #include <dolphin/os/OSInternal.h>
 
 _Alignas(32) u8 fzgx_locked_cache[FZGX_LOCKED_CACHE_SIZE];
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((weak))
+#endif
 _Alignas(32) u64 host_locked_cache[FZGX_LOCKED_CACHE_SIZE / sizeof(u64)];
 u32 fzgx_gqr[8];
 

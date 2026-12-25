@@ -1,0 +1,93 @@
+--- a/src/rel/main_rel/relocation.c
++++ b/src/rel/main_rel/relocation.c
+@@ -7,6 +7,7 @@
+ #include "dol/avfile.h"
+ #include "game/rel_module.h"
+ #include "rel/main_rel/heap.h"
++#include "sdk/sdk_internal.h"
+ 
+ extern u32 rel_loaded_count;
+ extern RelModule *rel_loaded_modules[11];
+@@ -31,12 +32,7 @@
+ }
+ 
+ void rel_load_module(const char *path, RelModule *rel) {
+-    AvFile file;
+-    s32 result;
+-    u32 file_size;
+-    void *bss;
+-    OSModuleHeader *module;
+-    u32 size;
++    const FzgxRelEntry *entry;
+ 
+     if ((s32)rel_loaded_count >= 10) {
+         OSReport("%s: ", path);
+@@ -47,59 +43,27 @@
+     rel->module = NULL;
+     rel->bss = NULL;
+ 
+-    if (av_file_open(path, &file)) {
+-        result = file_size = OSRoundUp32B(av_file_get_size(&file));
+-        rel->module = alloc_from_heap(__OSCurrHeap, file_size, "relocation.c", 0x48);
+-        result = av_file_read(&file, rel->module, result, 0);
+-        av_file_close(&file);
+-
+-        if (result != 0) {
+-            module = rel->module;
+-            bss = (u8 *)module + module->fixSize;
+-            bss = (void *)OSRoundUp32B(bss);
+-            size = (uintptr_t)bss + module->bssSize - (uintptr_t)module;
+-
+-            if (size > file_size) {
+-                result = OSResizeAllocFileLine(module, size, "relocation.c", 0x55);
+-                if (result == 0) {
+-                    bss = rel->bss = alloc_from_heap(__OSCurrHeap, rel->module->bssSize, "relocation.c", 0x58);
+-                }
+-            }
+-
+-            /* when the block holds the .bss as well, OSLinkFixed lets it overwrite the relocations */
+-            if (result != 0) {
+-                OSLinkFixed(&rel->module->info, bss);
+-            } else {
+-                OSLink(&rel->module->info, bss);
+-            }
+-
+-            ((void (*)(void))rel->module->prolog)();
+-        } else {
+-            OSReport("%s: ", path);
+-            OSPanic("relocation.c", 0x64, "Cant read module.\n");
+-        }
+-    } else {
++    entry = fzgx_rel_find(path);
++    if (entry == NULL) {
+         OSReport("%s: ", path);
+-        OSPanic("relocation.c", 0x69, "Cant open module.\n");
++        OSPanic("relocation.c", 0x69, "Cant find static module.\n");
+     }
++    rel->module = (OSModuleHeader *)entry;
++    entry->prolog();
+ }
+ 
+ void RelDest(RelModule *rel) {
+     if (rel->module != NULL) {
+-        ((void (*)(void))rel->module->epilog)();
+-        OSUnlink(&rel->module->info);
++        const FzgxRelEntry *entry = (const FzgxRelEntry *)rel->module;
++        if (entry->epilog != NULL) {
++            entry->epilog();
++        }
+ 
+         if (rel_loaded_modules[rel_loaded_count - 1] != rel) {
+             OSPanic("relocation.c", 0x78, "RelDest: illeagal purge order\n");
+         }
+ 
+         rel_loaded_count--;
+-
+-        if (rel->bss != NULL) {
+-            alloc_free_to_heap(__OSCurrHeap, rel->bss, "relocation.c", 0x7B);
+-        }
+-        alloc_free_to_heap(__OSCurrHeap, rel->module, "relocation.c", 0x7C);
+-
+         rel->module = NULL;
+         rel->bss = NULL;
+     }

@@ -1,0 +1,14 @@
+--- a/src/rel/main_rel/load.c
++++ b/src/rel/main_rel/load.c
+@@ -430,9 +430,9 @@ u32 load_get_size(LoadHandle *handle) {
+ void *load_get_start_addr(LoadHandle *handle) {
+     switch (handle->kind) {
+     case 1:
+-        return (void *)handle->slot.addr;
++        return (void *)(uintptr_t)handle->slot.addr;
+     default:
+-        return (void *)av_file_get_start_addr(&handle->file);
++        return (void *)(uintptr_t)av_file_get_start_addr(&handle->file);
+     }
+ }
+ 
