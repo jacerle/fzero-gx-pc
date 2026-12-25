@@ -500,18 +500,18 @@ bool GxVulkanBackend::upload_rgba_texture(uint32_t width,
     return true;
 }
 
-bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt) {
+bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi) {
     width = std::clamp(width, 16u, 2048u);
     height = std::clamp(height, 16u, 2048u);
     auto& tex = efb_textures_[efb_id];
     if (tex.valid && tex.width == width && tex.height == height && tex.copy_fmt == copy_fmt) {
         return true;
     }
-    vkDeviceWaitIdle(device_);
-    destroy_texture(tex);
-    live_mat_cache_.clear();
-    if (live_mat_desc_pool_ != VK_NULL_HANDLE) {
-        vkResetDescriptorPool(device_, live_mat_desc_pool_, 0);
+    // Retire the previous EFB texture cleanly for slot `fi` instead of resetting live_mat_desc_pool_
+    // mid-command-buffer (which invalidates already-bound descriptor sets and double-frees retired sets).
+    if (tex.valid) {
+        retired_live_textures_[fi].push_back(tex);
+        tex = GpuTexture{};
     }
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -575,6 +575,7 @@ bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32
     tex.width = width;
     tex.height = height;
     tex.copy_fmt = copy_fmt;
+    tex.generation = next_efb_generation_++;
     tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.valid = true;
     return true;
@@ -1505,6 +1506,14 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         live_mat_cache_.clear();
     }
 
+    // Pre-ensure all EFB copy targets for this frame before recording any draws or descriptor bindings.
+    for (const auto& item : frame.items) {
+        if (item.type == GxCommandItem::Type::EfbCopy) {
+            const auto& ec = item.efb_copy;
+            ensure_efb_texture(ec.target_efb_id, ec.dst_w, ec.dst_h, ec.copy_fmt, fi);
+        }
+    }
+
     // Upload dynamic vertices and indices for this frame
     if (!frame.vertices.empty() && !frame.indices.empty()) {
         const VkDeviceSize vb_bytes = std::min(kDynVboBytes, static_cast<VkDeviceSize>(frame.vertices.size() * sizeof(GxVertex)));
@@ -1581,7 +1590,7 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             const int32_t cx1 = std::clamp(sx1, cx0 + 1, static_cast<int32_t>(width));
             const int32_t cy1 = std::clamp(sy1, cy0 + 1, static_cast<int32_t>(height));
 
-            if (ensure_efb_texture(ec.target_efb_id, ec.dst_w, ec.dst_h, ec.copy_fmt)) {
+            if (ensure_efb_texture(ec.target_efb_id, ec.dst_w, ec.dst_h, ec.copy_fmt, fi)) {
                 auto& dst_tex = efb_textures_[ec.target_efb_id];
                 cmd_image_barrier(cmd, offscreen_image, VK_IMAGE_ASPECT_COLOR_BIT,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1675,7 +1684,12 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             const int32_t id = d.tex_ids[t];
             mat_key ^= static_cast<uint32_t>(id);
             mat_key *= 1099511628211ull;
-            if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+            if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+                auto eit = efb_textures_.find(static_cast<uint32_t>(id));
+                if (eit != efb_textures_.end() && eit->second.valid) {
+                    cur_gens[t] = eit->second.generation;
+                }
+            } else if (id > 0) {
                 GxStateProcessor::LiveTextureDesc desc{};
                 if (global_gx_state().lookup_texture(id, desc)) {
                     cur_gens[t] = desc.generation;

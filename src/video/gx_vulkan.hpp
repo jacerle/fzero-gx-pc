@@ -149,6 +149,7 @@ private:
         uint32_t width{0};
         uint32_t height{0};
         uint32_t copy_fmt{6u};
+        uint64_t generation{0};
         VkImageLayout layout{VK_IMAGE_LAYOUT_UNDEFINED};
         bool valid{false};
     };
@@ -188,7 +189,7 @@ private:
                              uint32_t height,
                              const uint8_t* rgba,
                              GpuTexture& out_tex);
-    bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt = 6u);
+    bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi);
     void destroy_texture(GpuTexture& tex);
 
     VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest);
@@ -266,6 +267,7 @@ private:
     GpuTexture checker_fallback_;
     std::vector<GpuTexture> scene_textures_;
     std::unordered_map<uint32_t, GpuTexture> efb_textures_;
+    uint64_t next_efb_generation_{1};
     struct CachedLiveTexture {
         GpuTexture gpu{};
         uint64_t generation{0};

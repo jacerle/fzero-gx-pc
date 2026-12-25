@@ -1348,6 +1348,9 @@ void test_gma_multilayer_tev_generation() {
 
 extern "C" {
 void fzgx_ax_mix_frame(int16_t* out_stereo_160);
+void __AXAuxInit(void);
+void __AXProcessAux(void);
+void AXRegisterAuxACallback(void (*callback)(void* data, void* context), void* context);
 void fzgx_movie_module_install_sofdec_bridge(void);
 float get_aspect_ratio(void);
 int8_t screen_is_wide(void);
@@ -1372,15 +1375,40 @@ void test_phase6_audio_fmv_horplus_interpolation() {
         assert(st.game_pcm_nonzero_frames == 160u);
         assert(std::fabs(st.game_pcm_peak - 0.5f) < 1e-3f);
     }
+    // Pushing >120 ms of 32 kHz PCM triggers the latency cap instead of growing unbounded.
+    for (int chunk = 0; chunk < 30; ++chunk) {
+        fzgx_audio_push_ai_dma(pcm32.data(), 160u, 32000u, false);
+    }
+    assert(audio.status().game_pcm_buffered_frames <= (fzgx::AudioEngine::kOutputSampleRate * 120u / 1000u));
     fzgx_audio_clear_ai_dma();
     assert(audio.status().game_pcm_buffered_frames == 0u);
 
-    // 2. Software AX DSP mixer produces silent output when no voices are active
+    // 2. Software AX DSP mixer produces silent output when no voices are active,
+    //    and routes AuxA wet returns into the main stereo mix when an AuxA callback is registered.
     std::array<int16_t, 160 * 2> ax_out{};
     ax_out.fill(1234);
     fzgx_ax_mix_frame(ax_out.data());
     for (int16_t s : ax_out) {
         assert(s == 0);
+    }
+    {
+        struct TestAuxData { int32_t* l; int32_t* r; int32_t* s; };
+        auto aux_cb = [](void* data, void*) {
+            auto* d = static_cast<TestAuxData*>(data);
+            for (int i = 0; i < 160; ++i) {
+                d->l[i] = 1000;
+                d->r[i] = -2000;
+            }
+        };
+        __AXAuxInit();
+        AXRegisterAuxACallback(aux_cb, nullptr);
+        // Step through the 3-slot AXAux ring (CPU write -> DSP read).
+        for (int step = 0; step < 3; ++step) {
+            __AXProcessAux();
+            fzgx_ax_mix_frame(ax_out.data());
+        }
+        assert(ax_out[0] == 1000 && ax_out[1] == -2000);
+        AXRegisterAuxACallback(nullptr, nullptr);
     }
 
     // 3. Sofdec FMV bridge hooks round-trip

@@ -23,6 +23,11 @@
 
 typedef void (*AXCallback)(void);
 extern AIDCallback AIRegisterDMACallback(AIDCallback callback);
+extern void __AXGetAuxAInput(uintptr_t *address);
+extern void __AXGetAuxAOutput(uintptr_t *address);
+extern void __AXGetAuxBInput(uintptr_t *address);
+extern void __AXGetAuxBOutput(uintptr_t *address);
+extern void __AXProcessAux(void);
 
 static s16 s_ax_out_buf[2][FZGX_AX_FRAME_SAMPLES * 2u];
 static u32 s_ax_out_frame;
@@ -159,7 +164,9 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
 
 static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
                              s32 mix_l[FZGX_AX_FRAME_SAMPLES],
-                             s32 mix_r[FZGX_AX_FRAME_SAMPLES]) {
+                             s32 mix_r[FZGX_AX_FRAME_SAMPLES],
+                             s32 *aux_a_l, s32 *aux_a_r,
+                             s32 *aux_b_l, s32 *aux_b_r) {
     AXPB *pb = &vpb->pb;
     u32 cur_addr;
     u32 end_addr;
@@ -172,6 +179,14 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
     s32 vr;
     s32 vl_delta;
     s32 vr_delta;
+    s32 val;
+    s32 var;
+    s32 val_delta;
+    s32 var_delta;
+    s32 vbl;
+    s32 vbr;
+    s32 vbl_delta;
+    s32 vbr_delta;
     u32 i;
     BOOL stopped = FALSE;
 
@@ -204,6 +219,14 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
     vr = (s32)pb->mix.vR;
     vl_delta = (s32)(s16)pb->mix.vDeltaL;
     vr_delta = (s32)(s16)pb->mix.vDeltaR;
+    val = (s32)pb->mix.vAuxAL;
+    var = (s32)pb->mix.vAuxAR;
+    val_delta = (s32)(s16)pb->mix.vDeltaAuxAL;
+    var_delta = (s32)(s16)pb->mix.vDeltaAuxAR;
+    vbl = (s32)pb->mix.vAuxBL;
+    vbr = (s32)pb->mix.vAuxBR;
+    vbl_delta = (s32)(s16)pb->mix.vDeltaAuxBL;
+    vbr_delta = (s32)(s16)pb->mix.vDeltaAuxBR;
 
     for (i = 0u; i < FZGX_AX_FRAME_SAMPLES; i++) {
         s32 s0;
@@ -234,6 +257,14 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
         scaled = (interp * vol) >> 15;
         mix_l[i] += (scaled * vl) >> 15;
         mix_r[i] += (scaled * vr) >> 15;
+        if (aux_a_l != NULL) {
+            aux_a_l[i] += (scaled * val) >> 15;
+            aux_a_r[i] += (scaled * var) >> 15;
+        }
+        if (aux_b_l != NULL) {
+            aux_b_l[i] += (scaled * vbl) >> 15;
+            aux_b_r[i] += (scaled * vbr) >> 15;
+        }
 
         vol += vol_delta;
         if (vol < 0) vol = 0;
@@ -246,6 +277,22 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
         vr += vr_delta;
         if (vr < 0) vr = 0;
         if (vr > 65535) vr = 65535;
+
+        val += val_delta;
+        if (val < 0) val = 0;
+        if (val > 65535) val = 65535;
+
+        var += var_delta;
+        if (var < 0) var = 0;
+        if (var > 65535) var = 65535;
+
+        vbl += vbl_delta;
+        if (vbl < 0) vbl = 0;
+        if (vbl > 65535) vbl = 65535;
+
+        vbr += vbr_delta;
+        if (vbr < 0) vbr = 0;
+        if (vbr > 65535) vbr = 65535;
 
         frac += ratio;
     }
@@ -268,6 +315,14 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
     pb->mix.vDeltaL = 0u;
     pb->mix.vR = (u16)vr;
     pb->mix.vDeltaR = 0u;
+    pb->mix.vAuxAL = (u16)val;
+    pb->mix.vDeltaAuxAL = 0u;
+    pb->mix.vAuxAR = (u16)var;
+    pb->mix.vDeltaAuxAR = 0u;
+    pb->mix.vAuxBL = (u16)vbl;
+    pb->mix.vDeltaAuxBL = 0u;
+    pb->mix.vAuxBR = (u16)vbr;
+    pb->mix.vDeltaAuxBR = 0u;
 }
 
 void fzgx_ax_mix_frame(s16 *out_stereo_160) {
@@ -275,6 +330,12 @@ void fzgx_ax_mix_frame(s16 *out_stereo_160) {
     s32 mix_r[FZGX_AX_FRAME_SAMPLES];
     const u8 *aram = fzgx_ar_get_base();
     u32 aram_size = fzgx_ar_get_size();
+    uintptr_t aux_a_in_addr = 0;
+    uintptr_t aux_b_in_addr = 0;
+    s32 *aux_a_l = NULL;
+    s32 *aux_a_r = NULL;
+    s32 *aux_b_l = NULL;
+    s32 *aux_b_r = NULL;
     u32 prio;
     u32 i;
 
@@ -285,11 +346,50 @@ void fzgx_ax_mix_frame(s16 *out_stereo_160) {
     memset(mix_l, 0, sizeof(mix_l));
     memset(mix_r, 0, sizeof(mix_r));
 
+    __AXGetAuxAInput(&aux_a_in_addr);
+    if (aux_a_in_addr != 0) {
+        s32 *buf = (s32 *)aux_a_in_addr;
+        memset(buf, 0, sizeof(s32) * FZGX_AX_FRAME_SAMPLES * 3u);
+        aux_a_l = buf;
+        aux_a_r = buf + FZGX_AX_FRAME_SAMPLES;
+    }
+    __AXGetAuxBInput(&aux_b_in_addr);
+    if (aux_b_in_addr != 0) {
+        s32 *buf = (s32 *)aux_b_in_addr;
+        memset(buf, 0, sizeof(s32) * FZGX_AX_FRAME_SAMPLES * 3u);
+        aux_b_l = buf;
+        aux_b_r = buf + FZGX_AX_FRAME_SAMPLES;
+    }
+
     for (prio = 1u; prio < 32u; prio++) {
         AXVPB *vpb = __AXGetStackHead(prio);
         while (vpb != NULL) {
-            mix_single_voice(vpb, aram, aram_size, mix_l, mix_r);
+            mix_single_voice(vpb, aram, aram_size, mix_l, mix_r,
+                             aux_a_l, aux_a_r, aux_b_l, aux_b_r);
             vpb = vpb->next;
+        }
+    }
+
+    if (aux_a_in_addr != 0) {
+        uintptr_t aux_a_out_addr = 0;
+        __AXGetAuxAOutput(&aux_a_out_addr);
+        if (aux_a_out_addr != 0) {
+            const s32 *out = (const s32 *)aux_a_out_addr;
+            for (i = 0u; i < FZGX_AX_FRAME_SAMPLES; i++) {
+                mix_l[i] += out[i];
+                mix_r[i] += out[FZGX_AX_FRAME_SAMPLES + i];
+            }
+        }
+    }
+    if (aux_b_in_addr != 0) {
+        uintptr_t aux_b_out_addr = 0;
+        __AXGetAuxBOutput(&aux_b_out_addr);
+        if (aux_b_out_addr != 0) {
+            const s32 *out = (const s32 *)aux_b_out_addr;
+            for (i = 0u; i < FZGX_AX_FRAME_SAMPLES; i++) {
+                mix_l[i] += out[i];
+                mix_r[i] += out[FZGX_AX_FRAME_SAMPLES + i];
+            }
         }
     }
 
@@ -303,6 +403,7 @@ void __AXOutNewFrame(u32 lessDspCycles) {
     (void)lessDspCycles;
 
     __AXServiceCallbackStack();
+    __AXProcessAux();
 
     if (s_ax_user_callback != NULL) {
         s_ax_user_callback();

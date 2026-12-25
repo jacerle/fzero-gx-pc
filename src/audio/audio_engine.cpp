@@ -144,8 +144,8 @@ void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_coun
             }
         }
     }
-    // Cap buffered game AI DMA audio to ~250 ms (12000 stereo frames = 24000 floats)
-    constexpr size_t kMaxGameFloats = (kOutputSampleRate / 4) * 2;
+    // Cap buffered game AI DMA audio to ~120 ms (5760 stereo frames = 11520 floats)
+    constexpr size_t kMaxGameFloats = (kOutputSampleRate * 120 / 1000) * 2;
     if (game_pcm_queue_.size() > kMaxGameFloats) {
         const size_t drop = game_pcm_queue_.size() - (kMaxGameFloats / 2);
         game_pcm_queue_.erase(game_pcm_queue_.begin(),
@@ -190,6 +190,9 @@ void AudioEngine::clear_game_pcm() {
     game_resample_frac_ = 0.0;
     game_prev_l_ = 0.0f;
     game_prev_r_ = 0.0f;
+    game_last_out_l_ = 0.0f;
+    game_last_out_r_ = 0.0f;
+    game_primed_ = false;
     game_pcm_total_frames_ = 0;
     game_pcm_nonzero_frames_ = 0;
     game_pcm_peak_ = 0.0f;
@@ -248,12 +251,38 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
 
     std::lock_guard lock(mutex_);
 
-    if (!game_pcm_queue_.empty()) {
-        const size_t avail_frames = game_pcm_queue_.size() / 2;
+    // Hold a 35 ms jitter pre-buffer (1680 stereo frames @ 48 kHz) before draining so
+    // async SDL3 audio callbacks never starve between 59.94 Hz VIWaitForRetrace bursts.
+    constexpr size_t kPrebufferFrames = kOutputSampleRate * 35 / 1000;
+    const size_t avail_frames = game_pcm_queue_.size() / 2;
+    if (!game_primed_ && avail_frames >= kPrebufferFrames) {
+        game_primed_ = true;
+    }
+    if (game_primed_) {
         const size_t take_frames = std::min(avail_frames, frame_count);
-        for (size_t i = 0; i < take_frames * 2; ++i) {
-            out_stereo[i] += game_pcm_queue_.front() * game_gain;
+        for (size_t f = 0; f < take_frames; ++f) {
+            const float l = game_pcm_queue_.front();
             game_pcm_queue_.pop_front();
+            const float r = game_pcm_queue_.front();
+            game_pcm_queue_.pop_front();
+            game_last_out_l_ = l;
+            game_last_out_r_ = r;
+            out_stereo[f * 2 + 0] += l * game_gain;
+            out_stereo[f * 2 + 1] += r * game_gain;
+        }
+        if (take_frames < frame_count) {
+            // Underrun: smoothly decay the last sample to 0 instead of clicking, then re-prime.
+            constexpr size_t kFadeFrames = 64;
+            const size_t rem = frame_count - take_frames;
+            const size_t fade = std::min(rem, kFadeFrames);
+            for (size_t f = 0; f < fade; ++f) {
+                const float t = 1.0f - static_cast<float>(f + 1) / static_cast<float>(fade);
+                out_stereo[(take_frames + f) * 2 + 0] += game_last_out_l_ * t * game_gain;
+                out_stereo[(take_frames + f) * 2 + 1] += game_last_out_r_ * t * game_gain;
+            }
+            game_last_out_l_ = 0.0f;
+            game_last_out_r_ = 0.0f;
+            game_primed_ = false;
         }
     }
 
