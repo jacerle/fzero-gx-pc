@@ -55,12 +55,22 @@ public:
 
     bool mount(const std::filesystem::path& rom_path,
                const std::filesystem::path& mod_override_dir = {},
-               std::string* error_out = nullptr);
+               std::string* error_out = nullptr,
+               const std::filesystem::path& arcade_hd_dir = {});
+    bool mount_extracted(const std::filesystem::path& base_dir,
+                         const std::filesystem::path& arcade_hd_dir = {},
+                         const std::filesystem::path& mod_override_dir = {},
+                         std::string* error_out = nullptr,
+                         const std::string& game_id = "GFZE01",
+                         const std::string& internal_title = "F-ZERO GX");
     void unmount();
 
     bool is_mounted() const { return mounted_; }
+    bool is_extracted_mount() const { return mounted_ && !extracted_base_dir_.empty(); }
     const DiscHeaderInfo& header() const { return header_; }
     const std::filesystem::path& rom_path() const { return rom_path_; }
+    const std::filesystem::path& extracted_base_dir() const { return extracted_base_dir_; }
+    const std::filesystem::path& arcade_hd_dir() const { return arcade_hd_dir_; }
     const std::filesystem::path& mod_override_dir() const { return mod_override_dir_; }
 
     size_t file_count() const { return file_list_.size(); }
@@ -93,10 +103,14 @@ public:
 
 private:
     bool parse_fst(std::string* error_out);
-    // Mod override file for an FST file entry, or an empty path when there is none.
-    std::filesystem::path mod_override_path(const FstEntry& entry) const;
+    // Highest-priority overlay file (mod override > arcade HD) for an FST entry, or empty.
+    std::filesystem::path overlay_file_path(const FstEntry& entry, bool* out_is_mod = nullptr) const;
+    // Resolved backing file on disk for an extracted mount (mod > arcade HD > base).
+    std::filesystem::path resolved_extracted_path(const FstEntry& entry, bool* out_from_overlay = nullptr) const;
 
     std::filesystem::path rom_path_;
+    std::filesystem::path extracted_base_dir_;
+    std::filesystem::path arcade_hd_dir_;
     std::filesystem::path mod_override_dir_;
     std::unique_ptr<IDiscBackend> backend_;
     DiscHeaderInfo header_{};

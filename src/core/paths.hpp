@@ -11,6 +11,10 @@ struct AppPaths {
     std::filesystem::path card_slot_a_dir;
     std::filesystem::path card_slot_b_dir;
     std::filesystem::path shaders_dir;
+    std::filesystem::path assets_dir;
+    std::filesystem::path assets_base_dir;
+    std::filesystem::path assets_arcade_hd_dir;
+    std::filesystem::path assets_manifest_file;
 };
 
 AppPaths resolve_app_paths();

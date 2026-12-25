@@ -169,7 +169,8 @@ bool DiscImage::compute_logical_sha1(
 
 bool DiscImage::mount(const std::filesystem::path& rom_path,
                       const std::filesystem::path& mod_override_dir,
-                      std::string* error_out) {
+                      std::string* error_out,
+                      const std::filesystem::path& arcade_hd_dir) {
     unmount();
 
     auto backend = create_backend_for_file(rom_path);
@@ -180,6 +181,7 @@ bool DiscImage::mount(const std::filesystem::path& rom_path,
     }
 
     rom_path_ = rom_path;
+    arcade_hd_dir_ = arcade_hd_dir;
     mod_override_dir_ = mod_override_dir;
     backend_ = std::move(backend);
     header_ = info;
@@ -193,9 +195,124 @@ bool DiscImage::mount(const std::filesystem::path& rom_path,
     return true;
 }
 
+bool DiscImage::mount_extracted(const std::filesystem::path& base_dir,
+                                const std::filesystem::path& arcade_hd_dir,
+                                const std::filesystem::path& mod_override_dir,
+                                std::string* error_out,
+                                const std::string& game_id,
+                                const std::string& internal_title) {
+    unmount();
+
+    std::error_code ec;
+    if (base_dir.empty() || !std::filesystem::is_directory(base_dir, ec)) {
+        if (error_out) {
+            *error_out = "Extracted assets directory does not exist: " + base_dir.string();
+        }
+        return false;
+    }
+
+    extracted_base_dir_ = base_dir;
+    arcade_hd_dir_ = arcade_hd_dir;
+    mod_override_dir_ = mod_override_dir;
+
+    struct DiscoveredItem {
+        std::string rel_path;
+        std::string norm_path;
+        bool is_dir{false};
+        uint64_t size{0};
+    };
+    std::vector<DiscoveredItem> items;
+
+    for (auto it = std::filesystem::recursive_directory_iterator(base_dir, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+        const auto rel = std::filesystem::relative(it->path(), base_dir, ec);
+        if (ec) {
+            continue;
+        }
+        const std::string rel_str = rel.generic_string();
+        if (rel_str.empty() || rel_str == ".") {
+            continue;
+        }
+        DiscoveredItem item;
+        item.rel_path = rel_str;
+        item.norm_path = normalize_fst_path(rel_str);
+        if (it->is_directory(ec)) {
+            item.is_dir = true;
+        } else if (it->is_regular_file(ec)) {
+            item.is_dir = false;
+            item.size = it->file_size(ec);
+            if (ec) {
+                item.size = 0;
+                ec.clear();
+            }
+        } else {
+            continue;
+        }
+        items.push_back(std::move(item));
+    }
+
+    if (items.empty()) {
+        unmount();
+        if (error_out) {
+            *error_out = "Extracted assets directory is empty: " + base_dir.string();
+        }
+        return false;
+    }
+
+    std::sort(items.begin(), items.end(), [](const DiscoveredItem& a, const DiscoveredItem& b) {
+        return a.norm_path < b.norm_path;
+    });
+
+    uint64_t next_offset = 0x00100000ULL;
+    uint64_t total_bytes = 0;
+    for (const auto& item : items) {
+        FstEntry entry;
+        entry.path = item.rel_path;
+        entry.is_dir = item.is_dir;
+        if (!item.is_dir) {
+            entry.size = item.size;
+            entry.offset = next_offset;
+            const uint64_t eff = effective_size(entry);
+            const uint64_t span = std::max<uint64_t>(std::max(entry.size, eff), 32ULL);
+            next_offset += (span + 31ULL) & ~31ULL;
+            total_bytes += eff;
+        }
+        path_index_[item.norm_path] = file_list_.size();
+        file_list_.push_back(std::move(entry));
+    }
+
+    for (size_t i = 0; i < file_list_.size(); ++i) {
+        if (!file_list_[i].is_dir) {
+            files_by_offset_.push_back(i);
+        }
+    }
+
+    header_ = {};
+    header_.game_id = game_id;
+    header_.game_code = game_id.size() >= 4 ? game_id.substr(0, 4) : game_id;
+    header_.maker_code = game_id.size() >= 6 ? game_id.substr(4, 2) : "";
+    header_.magic = kGameCubeMagic;
+    header_.internal_title = internal_title;
+    header_.file_size_bytes = total_bytes;
+    header_.logical_iso_size = next_offset;
+    header_.container_format = "Extracted Assets";
+    header_.compression_name = arcade_hd_dir_.empty() ? "Base" : "Base + Arcade HD";
+    header_.is_valid_gc_magic = true;
+    header_.is_fzero_gx_usa = (game_id == "GFZE01");
+    header_.is_supported_for_mount = true;
+
+    mounted_ = true;
+    return true;
+}
+
 void DiscImage::unmount() {
     mounted_ = false;
     backend_.reset();
+    rom_path_.clear();
+    extracted_base_dir_.clear();
+    arcade_hd_dir_.clear();
+    mod_override_dir_.clear();
     file_list_.clear();
     path_index_.clear();
     files_by_offset_.clear();
@@ -308,6 +425,12 @@ bool DiscImage::exists(const std::string& fst_path) const {
             return true;
         }
     }
+    if (!arcade_hd_dir_.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(arcade_hd_dir_ / norm, ec)) {
+            return true;
+        }
+    }
     return path_index_.find(norm) != path_index_.end();
 }
 
@@ -320,6 +443,17 @@ bool DiscImage::find_entry(const std::string& fst_path, FstEntry& out_entry) con
     return true;
 }
 
+static bool read_disk_file_all(const std::filesystem::path& file_path, std::vector<uint8_t>& out_bytes) {
+    std::ifstream in(file_path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        return false;
+    }
+    const auto sz = static_cast<size_t>(in.tellg());
+    in.seekg(0, std::ios::beg);
+    out_bytes.resize(sz);
+    return sz == 0 || static_cast<bool>(in.read(reinterpret_cast<char*>(out_bytes.data()), static_cast<std::streamsize>(sz)));
+}
+
 bool DiscImage::read_file(const std::string& fst_path, std::vector<uint8_t>& out_bytes, bool* out_from_mod) {
     const std::string norm = normalize_fst_path(fst_path);
     if (out_from_mod) {
@@ -329,28 +463,39 @@ bool DiscImage::read_file(const std::string& fst_path, std::vector<uint8_t>& out
     if (!mod_override_dir_.empty()) {
         const auto mod_file = mod_override_dir_ / norm;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(mod_file, ec)) {
-            std::ifstream in(mod_file, std::ios::binary | std::ios::ate);
-            if (in) {
-                const auto sz = static_cast<size_t>(in.tellg());
-                in.seekg(0, std::ios::beg);
-                out_bytes.resize(sz);
-                if (sz == 0 || in.read(reinterpret_cast<char*>(out_bytes.data()), static_cast<std::streamsize>(sz))) {
-                    if (out_from_mod) {
-                        *out_from_mod = true;
-                    }
-                    return true;
-                }
+        if (std::filesystem::is_regular_file(mod_file, ec) && read_disk_file_all(mod_file, out_bytes)) {
+            if (out_from_mod) {
+                *out_from_mod = true;
             }
+            return true;
         }
     }
 
-    if (!mounted_ || !backend_) {
+    if (!arcade_hd_dir_.empty()) {
+        const auto hd_file = arcade_hd_dir_ / norm;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(hd_file, ec) && read_disk_file_all(hd_file, out_bytes)) {
+            if (out_from_mod) {
+                *out_from_mod = true;
+            }
+            return true;
+        }
+    }
+
+    if (!mounted_) {
         return false;
     }
 
     FstEntry entry{};
     if (!find_entry(norm, entry) || entry.is_dir) {
+        return false;
+    }
+
+    if (!extracted_base_dir_.empty()) {
+        return read_disk_file_all(extracted_base_dir_ / entry.path, out_bytes);
+    }
+
+    if (!backend_) {
         return false;
     }
     out_bytes.resize(static_cast<size_t>(entry.size));
@@ -376,20 +521,54 @@ const FstEntry* DiscImage::entry_at(int32_t entrynum) const {
     return &file_list_[static_cast<size_t>(entrynum) - 1];
 }
 
-std::filesystem::path DiscImage::mod_override_path(const FstEntry& entry) const {
-    if (mod_override_dir_.empty() || entry.is_dir) {
+std::filesystem::path DiscImage::overlay_file_path(const FstEntry& entry, bool* out_is_mod) const {
+    if (out_is_mod) {
+        *out_is_mod = false;
+    }
+    if (entry.is_dir) {
         return {};
     }
-    auto mod_file = mod_override_dir_ / normalize_fst_path(entry.path);
+    const std::string norm = normalize_fst_path(entry.path);
     std::error_code ec;
-    return std::filesystem::is_regular_file(mod_file, ec) ? mod_file : std::filesystem::path{};
+    if (!mod_override_dir_.empty()) {
+        auto mod_file = mod_override_dir_ / norm;
+        if (std::filesystem::is_regular_file(mod_file, ec)) {
+            if (out_is_mod) {
+                *out_is_mod = true;
+            }
+            return mod_file;
+        }
+    }
+    if (!arcade_hd_dir_.empty()) {
+        auto hd_file = arcade_hd_dir_ / norm;
+        if (std::filesystem::is_regular_file(hd_file, ec)) {
+            return hd_file;
+        }
+    }
+    return {};
+}
+
+std::filesystem::path DiscImage::resolved_extracted_path(const FstEntry& entry, bool* out_from_overlay) const {
+    if (auto overlay = overlay_file_path(entry); !overlay.empty()) {
+        if (out_from_overlay) {
+            *out_from_overlay = true;
+        }
+        return overlay;
+    }
+    if (out_from_overlay) {
+        *out_from_overlay = false;
+    }
+    if (!extracted_base_dir_.empty() && !entry.is_dir) {
+        return extracted_base_dir_ / entry.path;
+    }
+    return {};
 }
 
 uint64_t DiscImage::effective_size(const FstEntry& entry) const {
-    const auto mod_file = mod_override_path(entry);
-    if (!mod_file.empty()) {
+    const auto overlay_file = overlay_file_path(entry);
+    if (!overlay_file.empty()) {
         std::error_code ec;
-        const auto sz = std::filesystem::file_size(mod_file, ec);
+        const auto sz = std::filesystem::file_size(overlay_file, ec);
         if (!ec) {
             return sz;
         }
@@ -398,22 +577,24 @@ uint64_t DiscImage::effective_size(const FstEntry& entry) const {
 }
 
 bool DiscImage::read_logical(uint64_t offset, void* dst, size_t size) {
-    if (!mounted_ || !backend_) {
+    if (!mounted_) {
         return false;
     }
     if (size == 0) {
         return true;
     }
-    if (!mod_override_dir_.empty()) {
+    if (!extracted_base_dir_.empty() || !mod_override_dir_.empty() || !arcade_hd_dir_.empty()) {
         // Last file starting at or before `offset`.
         auto it = std::upper_bound(files_by_offset_.begin(), files_by_offset_.end(), offset,
                                    [&](uint64_t off, size_t idx) { return off < file_list_[idx].offset; });
         if (it != files_by_offset_.begin()) {
             const FstEntry& entry = file_list_[*std::prev(it)];
-            const auto mod_file = mod_override_path(entry);
+            const auto disk_file = !extracted_base_dir_.empty()
+                                       ? resolved_extracted_path(entry)
+                                       : overlay_file_path(entry);
             const uint64_t rel = offset - entry.offset;
-            if (!mod_file.empty() && rel < std::max(entry.size, effective_size(entry))) {
-                std::ifstream in(mod_file, std::ios::binary);
+            if (!disk_file.empty() && rel < std::max(entry.size, effective_size(entry))) {
+                std::ifstream in(disk_file, std::ios::binary);
                 if (!in) {
                     return false;
                 }
@@ -425,6 +606,9 @@ bool DiscImage::read_logical(uint64_t offset, void* dst, size_t size) {
                 return true;
             }
         }
+    }
+    if (!backend_) {
+        return false;
     }
     if (offset > backend_->logical_size() || size > backend_->logical_size() - offset) {
         return false;

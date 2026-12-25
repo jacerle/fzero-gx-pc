@@ -10,7 +10,7 @@
 | **Post-FX** | Internal resolution scaling + `librashader` + built-in CRT fallback | 480p CRT feed option for crisp scanlines; FSR 1.0 deferred cleanly to Milestone 2+ |
 | **Widescreen** | Arbitrary Hor+ (`Auto`, `4:3`, `16:9`, `16:10`, `21:9`) | Widens 3D frustum culling & camera FOV; pillarboxes 2D/FMV; configurable race HUD |
 | **Framerate** | Fixed 60 Hz physics + render interpolation | Preserves retail physics, drift mechanics, and ghost replay determinism |
-| **Disc Intake** | Runtime mounting (`.iso`/`.gcm`, RVZ stub -> M2) + mod overrides | Avoids 1.4 GB extraction copies; validates GameID `GFZE01` & SHA-1 |
+| **Disc & Assets** | Startup ISO/GCM/RVZ extraction to `$XDG_DATA_HOME/fzero-gx-pc/assets/` + optional F-Zero AX HD texture overlay + mod overrides (direct ISO/RVZ mount also supported) | Flatpak-friendly one-time portal extraction; `mod > arcade_hd > base` layer priority |
 | **Saves** | Dolphin-compatible `.gci` folder (Slots A & B) | Portable saves/ghosts/custom machines with Dolphin without 16 MB card limits |
 | **Audio / FMV** | SDL3 Audio (AX/DSP + ADX) + FFmpeg (`libavcodec`) for `.sfd` | Clean C boundary (`fzgx_av_*`) behind `include/fzgx_port/platform_api.h` |
 | **Input** | `IInputProvider` (SDL3 Gamepad + Keyboard + WUP-028 stub) | Accurate stick outer-gate + dual-stage analog/digital L/R trigger calibration |
@@ -54,14 +54,11 @@ fzero-gx-pc/
    - Amusement Vision `.lz` (AV-LZSS) decompressor, U8 `.arc` parser, GameCube tiled texture decoders (`I4`, `I8`, `IA4`, `IA8`, `RGB565`, `RGB5A3`, `RGBA8`, `CMPR`), Amusement Vision / Nintendo `.tpl` loaders, and `.gma` / `GCMF` + GX display-list / stitched-mesh parsers.
    - Core **GX-to-Vulkan 1.3** 3D renderer (`GxVulkanBackend` + `GxStateProcessor`) with depth buffer, pipeline cache, 16-stage TEV ubershader, alpha compare, fog, live GX FIFO command decoding, mid-frame EFB copy-to-texture, Hor+ widescreen projection, internal resolution scaling, AMD FSR 1.0 (EASU + RCAS), and CRT/`librashader` post-FX integration.
    - Interactive **3D GX Viewer** & **U8 Archive Explorer** / **TPL Inspector** integrated into the Dear ImGui overlay.
-4. **Option B — main.dol TUs + native SDK (In progress):**
-   - CMake `fzgx_decomp` compiles main.dol TUs natively (`arc.c`, `ClampStick.c`/`PADClamp`, `fn_8007ED90.c`) with `mwcc_shim.h` force-included and 64-bit hazards (`pointer-to-int-cast`, `int-conversion`, implicit declarations) as errors.
-   - CMake `fzgx_sdk` implements OS (arena, time, calendar, interrupts), DVD (FST paths, sync/async reads, mod overrides), VI (retrace pacing + callbacks), PAD (InputManager ports, rumble) and CARD (GCI folders) with retail completion timing: async callbacks run at retrace, status polls and interrupt re-enable.
-   - CMake `fzgx_boot` boots the SDK in retail `game_main.c` order and runs `main_rel`'s entry on the main thread; the host frame runs from `VIWaitForRetrace`, so game and host share one thread. Overlay **Boot Game** / `--boot`.
-   - `include/fzgx_port/decomp_overrides/` replaces the decomp's hardware/asm headers (paired-single, FPSCR, GQR, locked-cache mtxA, `hw_regs.h`, `gx.h`, `OSFastCast.h`) with C over emulated Gekko state; `mwcc_shim.h` supplies the MWCC intrinsics. `main_rel` burn-down: `docs/MAIN_REL_STATUS.md` (target `main_rel_status`), 6 / 85 TUs compiling; the rest is per-TU 64-bit work (pointers held in `u32`, conflicting declarations), plus `mathutil.c`, heap/arena TUs and ad-hoc SDK prototypes returning pointers as `u32`.
-5. **Milestone 4 — Widescreen, High-FPS Interpolation & FSR:**
-   - Patch/hook 3D projection matrices and frustum culling for arbitrary Hor+ aspect ratios (`16:9`, `21:9`) and toggleable HUD anchoring.
-   - Add transform/camera render-frame interpolation for 120/144/240 FPS on top of fixed 60 Hz physics.
-   - Add AMD FSR 1.0 (EASU + RCAS) pass slot before final output.
-6. **Milestone 5 — Full Game Completion & Polish:**
-   - All 15 `.rel` modules linked/loaded, Story Mode `.sfd` FMVs verified, direct `WUP-028` GameCube USB adapter support via `libusb`, PAL/NTSC-J multi-region verification.
+4. **Phases 1–6 — Native `main.dol` + All 14 `.rel` Modules, Audio, FMV & PC Enhancements (Complete):**
+   - Native Dolphin SDK (`src/sdk/`: OS, threads, AR/ARQ, AI/DSP/AX software voice mixer, EXI/SI/LG, DVD, VI, PAD, CARD, static `.rel` registry, 64-bit GX host bridge).
+   - All 19 static archives (`main.dol`, `main_rel` 106 TUs, and all 13 gameplay `.rel` modules) linked natively into `fzero-gx-pc`, with host-endian asset converters (`src/decomp_port/converters/`), FFmpeg Sofdec FMV bridge, Hor+ widescreen & HUD anchoring, and monotonic >60 FPS render interpolation.
+5. **Phase 7 — Startup Asset Extraction, F-Zero AX HD Textures & Flatpak Packaging (Complete):**
+   - One-time startup extraction of GameCube `.iso`/`.gcm`/`.rvz`/`.wia` FST assets into `$XDG_DATA_HOME/fzero-gx-pc/assets/base/`, optional Triforce F-Zero AX `.tpl`/`.tpl.lz` HD texture extraction into `assets/arcade_hd/`, directory-backed `DiscImage::mount_extracted()` with `mod > arcade_hd > base` layering, auto-boot into F-Zero GX once installed, and in-game overlay re-extraction controls.
+   - Freedesktop 26.08 Flatpak manifest, `.desktop`, AppStream metainfo, SVG icon (`packaging/flatpak/`), CMake install rules, and `./tools/build_flatpak.sh`.
+6. **Future Polish:**
+   - Direct `WUP-028` GameCube USB adapter support via `libusb`, PAL/NTSC-J multi-region verification, and bumping `external/fzero-gx-decomp` once upstream R1–R7 is pushed.

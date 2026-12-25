@@ -53,6 +53,7 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
         out_config.card_slot_a_dir = j.value("card_slot_a_dir", out_config.card_slot_a_dir);
         out_config.card_slot_b_dir = j.value("card_slot_b_dir", out_config.card_slot_b_dir);
         out_config.first_run_completed = j.value("first_run_completed", out_config.first_run_completed);
+        out_config.use_arcade_hd_textures = j.value("use_arcade_hd_textures", out_config.use_arcade_hd_textures);
 
         out_config.internal_resolution_scale =
             std::clamp(j.value("internal_resolution_scale", out_config.internal_resolution_scale), 1, 8);
@@ -187,6 +188,7 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
             {"card_slot_a_dir", config.card_slot_a_dir},
             {"card_slot_b_dir", config.card_slot_b_dir},
             {"first_run_completed", config.first_run_completed},
+            {"use_arcade_hd_textures", config.use_arcade_hd_textures},
             {"internal_resolution_scale", config.internal_resolution_scale},
             {"aspect_ratio", static_cast<int>(config.aspect_ratio)},
             {"hud_mode", static_cast<int>(config.hud_mode)},

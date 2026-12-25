@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=F-Zero GX PC
+Comment=Native PC port of F-Zero GX with Vulkan 1.3, Hor+ widescreen, and high-FPS interpolation
+Exec=fzero-gx-pc
+Icon=io.github.fzerogx.FZeroGXPC
+Terminal=false
+Categories=Game;ArcadeGame;SportsGame;
+Keywords=fzero;f-zero;gx;ax;racing;gamecube;
+StartupWMClass=fzero-gx-pc

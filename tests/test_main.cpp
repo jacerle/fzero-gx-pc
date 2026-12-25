@@ -6,6 +6,8 @@
 #include "audio/audio_engine.hpp"
 #include "boot/boot.h"
 #include "core/config.hpp"
+#include "core/paths.hpp"
+#include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "disc/rvz_backend.hpp"
 #include "disc/sha1.hpp"
@@ -1211,6 +1213,143 @@ void test_phase6_audio_fmv_horplus_interpolation() {
     fzgx::bind_platform_services(nullptr, nullptr, nullptr, nullptr);
 }
 
+void test_asset_extraction_and_extracted_mount(const std::filesystem::path& tmp) {
+    auto build_iso = [&](const std::filesystem::path& out_path,
+                         const char* game_id,
+                         const char* title,
+                         const std::string& tpl_payload,
+                         const std::string& track_payload) {
+        std::vector<uint8_t> iso(0x2000, 0);
+        std::memcpy(iso.data() + 0x00, game_id, 6);
+        write_be32(iso.data() + 0x1C, fzgx::kGameCubeMagic);
+        std::memcpy(iso.data() + 0x20, title, std::strlen(title));
+        write_be32(iso.data() + 0x424, 0x0500);
+
+        // FST: 5 entries:
+        // 0: root
+        // 1: dir "stage" (next=3)
+        // 2: file "st01.tpl.lz"
+        // 3: dir "data" (next=5)
+        // 4: file "track.dat"
+        const uint32_t entry_count = 5;
+        const uint32_t fst_off = 0x500;
+        const std::string strs = std::string("stage\0st01.tpl.lz\0data\0track.dat\0", 33);
+        const uint32_t fst_size = entry_count * 12 + static_cast<uint32_t>(strs.size());
+        write_be32(iso.data() + 0x428, fst_size);
+
+        iso[fst_off + 0] = 1;
+        write_be32(iso.data() + fst_off + 8, entry_count);
+
+        iso[fst_off + 12 + 0] = 1;
+        write_be24(iso.data() + fst_off + 12 + 1, 0); // "stage"
+        write_be32(iso.data() + fst_off + 12 + 4, 0);
+        write_be32(iso.data() + fst_off + 12 + 8, 3);
+
+        iso[fst_off + 24 + 0] = 0;
+        write_be24(iso.data() + fst_off + 24 + 1, 6); // "st01.tpl.lz"
+        write_be32(iso.data() + fst_off + 24 + 4, 0x0800);
+        write_be32(iso.data() + fst_off + 24 + 8, static_cast<uint32_t>(tpl_payload.size()));
+
+        iso[fst_off + 36 + 0] = 1;
+        write_be24(iso.data() + fst_off + 36 + 1, 18); // "data"
+        write_be32(iso.data() + fst_off + 36 + 4, 0);
+        write_be32(iso.data() + fst_off + 36 + 8, 5);
+
+        iso[fst_off + 48 + 0] = 0;
+        write_be24(iso.data() + fst_off + 48 + 1, 23); // "track.dat"
+        write_be32(iso.data() + fst_off + 48 + 4, 0x0A00);
+        write_be32(iso.data() + fst_off + 48 + 8, static_cast<uint32_t>(track_payload.size()));
+
+        std::memcpy(iso.data() + fst_off + entry_count * 12, strs.data(), strs.size());
+        std::memcpy(iso.data() + 0x0800, tpl_payload.data(), tpl_payload.size());
+        std::memcpy(iso.data() + 0x0A00, track_payload.data(), track_payload.size());
+
+        std::ofstream out(out_path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    };
+
+    const auto root = tmp / "extract_test";
+    std::filesystem::create_directories(root);
+    const auto gx_iso = root / "gx.iso";
+    const auto ax_iso = root / "ax.iso";
+    build_iso(gx_iso, "GFZE01", "F-ZERO GX", "GX_TEX_LOW", "MUTE_CITY_1");
+    build_iso(ax_iso, "GFZJ8P", "F-ZERO AX", "AX_TEX_HIGHRES_2X", "AX_NON_TEX");
+
+    fzgx::AppPaths paths{};
+    paths.assets_dir = root / "assets";
+    paths.assets_base_dir = paths.assets_dir / "base";
+    paths.assets_arcade_hd_dir = paths.assets_dir / "arcade_hd";
+    paths.assets_manifest_file = paths.assets_dir / "manifest.json";
+
+    assert(!fzgx::has_valid_base_assets(paths));
+    assert(!fzgx::has_valid_arcade_hd_assets(paths));
+
+    std::string err;
+    uint64_t progress_calls = 0;
+    assert(fzgx::extract_base_game_assets(
+        gx_iso, paths,
+        [&](const fzgx::AssetExtractionProgress&) {
+            ++progress_calls;
+            return true;
+        },
+        &err));
+    assert(progress_calls >= 2);
+
+    fzgx::AssetManifest manifest{};
+    assert(fzgx::has_valid_base_assets(paths, &manifest));
+    assert(manifest.base_game_id == "GFZE01");
+    assert(manifest.base_file_count == 2);
+
+    assert(fzgx::extract_arcade_hd_assets(ax_iso, paths, {}, &err));
+    assert(fzgx::has_valid_arcade_hd_assets(paths, &manifest));
+    assert(manifest.arcade_game_id == "GFZJ8P");
+    assert(manifest.arcade_file_count == 1); // Only .tpl.lz extracted, not track.dat
+
+    // Mount extracted base + arcade HD overlay
+    fzgx::DiscImage disc;
+    assert(disc.mount_extracted(paths.assets_base_dir, paths.assets_arcade_hd_dir, {}, &err,
+                                manifest.base_game_id, manifest.base_internal_title));
+    assert(disc.is_extracted_mount());
+
+    std::vector<uint8_t> bytes;
+    bool from_overlay = false;
+    assert(disc.read_file("stage/st01.tpl.lz", bytes, &from_overlay));
+    assert(from_overlay);
+    assert(std::string(bytes.begin(), bytes.end()) == "AX_TEX_HIGHRES_2X");
+
+    assert(disc.read_file("data/track.dat", bytes, &from_overlay));
+    assert(!from_overlay);
+    assert(std::string(bytes.begin(), bytes.end()) == "MUTE_CITY_1");
+
+    // Verify logical read + effective_size over synthetic FST offsets (DVD SDK path)
+    const int32_t tpl_en = disc.entry_number("/stage/ST01.tpl.lz");
+    assert(tpl_en > 0);
+    const fzgx::FstEntry* tpl_entry = disc.entry_at(tpl_en);
+    assert(tpl_entry != nullptr);
+    assert(disc.effective_size(*tpl_entry) == 17);
+    char logical_buf[17]{};
+    assert(disc.read_logical(tpl_entry->offset, logical_buf, sizeof(logical_buf)));
+    assert(std::memcmp(logical_buf, "AX_TEX_HIGHRES_2X", 17) == 0);
+
+    // Mod override takes precedence over Arcade HD
+    const auto mod_dir = root / "mods";
+    std::filesystem::create_directories(mod_dir / "stage");
+    {
+        std::ofstream m(mod_dir / "stage" / "st01.tpl.lz", std::ios::binary);
+        m << "CUSTOM_MOD_TEX";
+    }
+    assert(disc.mount_extracted(paths.assets_base_dir, paths.assets_arcade_hd_dir, mod_dir, &err));
+    assert(disc.read_file("stage/st01.tpl.lz", bytes, &from_overlay));
+    assert(from_overlay);
+    assert(std::string(bytes.begin(), bytes.end()) == "CUSTOM_MOD_TEX");
+
+    // Toggling Arcade HD off reverts to base GameCube texture
+    assert(disc.mount_extracted(paths.assets_base_dir, {}, {}, &err));
+    assert(disc.read_file("stage/st01.tpl.lz", bytes, &from_overlay));
+    assert(!from_overlay);
+    assert(std::string(bytes.begin(), bytes.end()) == "GX_TEX_LOW");
+}
+
 } // namespace
 
 int main() {
@@ -1220,6 +1359,7 @@ int main() {
 
     test_sha1();
     test_synthetic_iso_fst_and_mod_override(tmp);
+    test_asset_extraction_and_extracted_mount(tmp);
     test_rvz_zstd_and_prng_packing(tmp);
     test_adx_decoder();
     test_dol_and_rel_parsers();

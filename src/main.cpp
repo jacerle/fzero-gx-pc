@@ -6,6 +6,7 @@
 #include "boot/boot.h"
 #include "core/config.hpp"
 #include "core/paths.hpp"
+#include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "input/input_manager.hpp"
 #include "platform/platform_services.hpp"
@@ -140,18 +141,37 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
 
     const std::string rom_path =
         (rom_path_override && rom_path_override[0] != '\0') ? std::string(rom_path_override) : cfg.rom_path;
-    if (rom_path.empty()) {
-        std::cerr << "[headless-boot] No ROM path specified or configured.\n";
-        return 1;
-    }
 
     DiscImage disc;
-    if (!disc.mount(rom_path, cfg.mod_override_dir, &err)) {
-        std::cerr << "[headless-boot] Disc mount failed: " << err << "\n";
+    AssetManifest manifest{};
+    if (!rom_path.empty()) {
+        std::filesystem::path arcade_dir;
+        if (cfg.use_arcade_hd_textures && has_valid_arcade_hd_assets(paths)) {
+            arcade_dir = paths.assets_arcade_hd_dir;
+        }
+        if (!disc.mount(rom_path, cfg.mod_override_dir, &err, arcade_dir)) {
+            std::cerr << "[headless-boot] Disc mount failed: " << err << "\n";
+            return 1;
+        }
+        std::cout << "[headless-boot] Mounted " << disc.header().game_id
+                  << " (" << disc.file_count() << " FST files) from " << rom_path << "\n";
+    } else if (has_valid_base_assets(paths, &manifest)) {
+        std::filesystem::path arcade_dir;
+        if (cfg.use_arcade_hd_textures && has_valid_arcade_hd_assets(paths)) {
+            arcade_dir = paths.assets_arcade_hd_dir;
+        }
+        if (!disc.mount_extracted(paths.assets_base_dir, arcade_dir, cfg.mod_override_dir, &err,
+                                  manifest.base_game_id.empty() ? "GFZE01" : manifest.base_game_id,
+                                  manifest.base_internal_title.empty() ? "F-ZERO GX" : manifest.base_internal_title)) {
+            std::cerr << "[headless-boot] Extracted assets mount failed: " << err << "\n";
+            return 1;
+        }
+        std::cout << "[headless-boot] Mounted extracted " << disc.header().game_id
+                  << " (" << disc.file_count() << " FST files) from " << paths.assets_base_dir << "\n";
+    } else {
+        std::cerr << "[headless-boot] No ROM path specified/configured and no extracted assets found.\n";
         return 1;
     }
-    std::cout << "[headless-boot] Mounted " << disc.header().game_id
-              << " (" << disc.file_count() << " FST files) from " << rom_path << "\n";
 
     GciCardManager card;
     card.mount_slot(0, cfg.card_slot_a_dir.empty() ? paths.card_slot_a_dir : std::filesystem::path(cfg.card_slot_a_dir));
@@ -524,6 +544,7 @@ void run_game_boot(HostLoop& host,
 
 int main(int argc, char* argv[]) {
     bool boot_on_start = false;
+    bool allow_auto_boot = true;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--headless-smoke") == 0) {
             return run_headless_smoke();
@@ -550,6 +571,9 @@ int main(int argc, char* argv[]) {
         if (std::strcmp(argv[i], "--boot") == 0) {
             boot_on_start = true;
         }
+        if (std::strcmp(argv[i], "--no-auto-boot") == 0) {
+            allow_auto_boot = false;
+        }
     }
 
     using namespace fzgx;
@@ -572,7 +596,7 @@ int main(int argc, char* argv[]) {
     }
 
     SDL_Window* window = SDL_CreateWindow(
-        "F-Zero GX PC (Milestone 3)",
+        "F-Zero GX PC",
         config.window_width,
         config.window_height,
         win_flags);
@@ -649,7 +673,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    OverlayUI overlay(window, paths, config, disc, card, input, audio, sofdec, renderer);
+    OverlayUI overlay(window, paths, config, disc, card, input, audio, sofdec, renderer, allow_auto_boot);
     HostLoop host(window, config, input, audio, disc, sofdec, renderer, overlay);
 
     const std::function<void()> shutdown_app = [&] {
@@ -662,7 +686,7 @@ int main(int argc, char* argv[]) {
     };
 
     while (host.run_frame(true)) {
-        if (overlay.consume_boot_request() || std::exchange(boot_on_start, false)) {
+        if ((overlay.consume_boot_request() || std::exchange(boot_on_start, false)) && disc.is_mounted()) {
             run_game_boot(host, config, renderer, overlay, shutdown_app);
         }
     }

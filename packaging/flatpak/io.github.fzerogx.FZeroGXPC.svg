@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1530"/>
+      <stop offset="100%" stop-color="#152b5c"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg)"/>
+  <!-- Blue Falcon inspired geometric silhouette -->
+  <polygon points="64,14 106,96 78,86 64,108 50,86 22,96" fill="url(#wing)"/>
+  <polygon points="64,26 80,78 64,92 48,78" fill="#e0f2fe"/>
+  <polygon points="64,40 72,64 64,72 56,64" fill="#0f172a"/>
+  <rect x="30" y="104" width="68" height="8" rx="4" fill="url(#accent)"/>
+</svg>

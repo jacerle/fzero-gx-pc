@@ -62,7 +62,8 @@ OverlayUI::OverlayUI(SDL_Window* window,
                      InputManager& input,
                      AudioEngine& audio,
                      SofdecPlayer& sofdec,
-                     VulkanRenderer& renderer)
+                     VulkanRenderer& renderer,
+                     bool allow_auto_boot)
     : window_(window),
       paths_(std::move(paths)),
       config_(config),
@@ -72,14 +73,39 @@ OverlayUI::OverlayUI(SDL_Window* window,
       audio_(audio),
       sofdec_(sofdec),
       renderer_(renderer) {
-    if (!config_.first_run_completed) {
-        overlay_open_ = true;
-    } else if (!config_.rom_path.empty()) {
+    refresh_asset_manifest();
+    if (has_valid_base_assets(paths_, &asset_manifest_)) {
+        if (try_mount_extracted_assets()) {
+            config_.first_run_completed = true;
+            show_asset_setup_ = false;
+            overlay_open_ = !allow_auto_boot;
+            if (allow_auto_boot) {
+                boot_requested_ = true;
+            }
+        } else {
+            show_asset_setup_ = true;
+            overlay_open_ = true;
+        }
+    } else if (!config_.rom_path.empty() && config_.first_run_completed) {
         try_mount_configured_rom();
+        if (disc_.is_mounted() && allow_auto_boot) {
+            overlay_open_ = false;
+            boot_requested_ = true;
+        } else {
+            show_asset_setup_ = true;
+            overlay_open_ = true;
+        }
+    } else {
+        show_asset_setup_ = true;
+        overlay_open_ = true;
     }
 }
 
 OverlayUI::~OverlayUI() {
+    if (extract_thread_.joinable()) {
+        extract_thread_.request_stop();
+        extract_thread_.join();
+    }
     if (sha1_thread_.joinable()) {
         sha1_thread_.request_stop();
         sha1_thread_.join();
@@ -92,20 +118,30 @@ bool OverlayUI::consume_boot_request() {
 
 void OverlayUI::tick_background_tasks() {
     std::string rom_pick;
+    std::string extract_base_pick;
+    std::string extract_arcade_pick;
     std::string mod_pick;
     std::string preset_pick;
     std::string libra_pick;
     {
         std::lock_guard lock(dialog_mutex_);
-        // A running game reads the mounted disc: disc picks wait until it stops.
+        // A running game reads the mounted disc: direct disc mounts wait until it stops.
         if (!game_running_) {
             rom_pick.swap(pending_rom_pick_);
-            mod_pick.swap(pending_mod_dir_pick_);
         }
+        extract_base_pick.swap(pending_extract_base_pick_);
+        extract_arcade_pick.swap(pending_extract_arcade_pick_);
+        mod_pick.swap(pending_mod_dir_pick_);
         preset_pick.swap(pending_preset_pick_);
         libra_pick.swap(pending_libra_lib_pick_);
     }
 
+    if (!extract_base_pick.empty()) {
+        start_asset_extraction(extract_base_pick, false);
+    }
+    if (!extract_arcade_pick.empty()) {
+        start_asset_extraction(extract_arcade_pick, true);
+    }
     if (!rom_pick.empty()) {
         config_.rom_path = rom_pick;
         config_dirty_ = true;
@@ -114,7 +150,11 @@ void OverlayUI::tick_background_tasks() {
     if (!mod_pick.empty()) {
         config_.mod_override_dir = mod_pick;
         config_dirty_ = true;
-        if (!config_.rom_path.empty()) {
+        if (game_running_) {
+            assets_need_restart_ = true;
+        } else if (has_valid_base_assets(paths_)) {
+            try_mount_extracted_assets();
+        } else if (!config_.rom_path.empty()) {
             try_mount_configured_rom();
         }
     }
@@ -130,6 +170,117 @@ void OverlayUI::tick_background_tasks() {
         config_dirty_ = true;
         renderer_.reload_librashader(config_);
     }
+
+    if (extract_finished_dirty_.exchange(false)) {
+        refresh_asset_manifest();
+        if (extract_finished_ok_.load()) {
+            if (game_running_) {
+                assets_need_restart_ = true;
+            } else if (has_valid_base_assets(paths_)) {
+                try_mount_extracted_assets();
+            }
+        }
+    }
+}
+
+void OverlayUI::refresh_asset_manifest() {
+    load_asset_manifest(paths_.assets_manifest_file, asset_manifest_);
+}
+
+bool OverlayUI::try_mount_extracted_assets() {
+    error_banner_.clear();
+    status_banner_.clear();
+    dol_info_.reset();
+    inspected_rel_.reset();
+    inspected_rel_name_.clear();
+
+    AssetManifest manifest{};
+    if (!has_valid_base_assets(paths_, &manifest)) {
+        return false;
+    }
+    asset_manifest_ = manifest;
+
+    std::filesystem::path arcade_dir;
+    if (config_.use_arcade_hd_textures && has_valid_arcade_hd_assets(paths_)) {
+        arcade_dir = paths_.assets_arcade_hd_dir;
+    }
+
+    std::string err;
+    if (disc_.mount_extracted(paths_.assets_base_dir,
+                              arcade_dir,
+                              config_.mod_override_dir,
+                              &err,
+                              manifest.base_game_id.empty() ? "GFZE01" : manifest.base_game_id,
+                              manifest.base_internal_title.empty() ? "F-ZERO GX" : manifest.base_internal_title)) {
+        status_banner_ = "Mounted extracted " + disc_.header().game_id +
+                         " (" + disc_.header().compression_name + ") - " +
+                         std::to_string(disc_.file_count()) + " FST entries.";
+        return true;
+    }
+    error_banner_ = err;
+    return false;
+}
+
+void OverlayUI::start_asset_extraction(const std::filesystem::path& source_iso, bool arcade_hd) {
+    if (extract_running_.load()) {
+        return;
+    }
+    if (extract_thread_.joinable()) {
+        extract_thread_.join();
+    }
+    extract_running_.store(true);
+    extract_is_arcade_.store(arcade_hd);
+    extract_finished_ok_.store(false);
+    extract_finished_dirty_.store(false);
+    extract_progress_.store(0.0f);
+    extract_files_done_.store(0);
+    extract_files_total_.store(0);
+    extract_bytes_done_.store(0);
+    extract_bytes_total_.store(0);
+    {
+        std::lock_guard lock(extract_mutex_);
+        extract_current_file_.clear();
+        extract_status_msg_.clear();
+        extract_error_msg_.clear();
+    }
+
+    const AppPaths paths = paths_;
+    extract_thread_ = std::jthread([this, source_iso, arcade_hd, paths](std::stop_token st) {
+        std::string err;
+        auto cb = [this, &st](const AssetExtractionProgress& p) -> bool {
+            extract_files_done_.store(p.files_done);
+            extract_files_total_.store(p.files_total);
+            extract_bytes_done_.store(p.bytes_done);
+            extract_bytes_total_.store(p.bytes_total);
+            if (p.bytes_total > 0) {
+                extract_progress_.store(static_cast<float>(p.bytes_done) / static_cast<float>(p.bytes_total));
+            } else if (p.files_total > 0) {
+                extract_progress_.store(static_cast<float>(p.files_done) / static_cast<float>(p.files_total));
+            }
+            {
+                std::lock_guard lock(extract_mutex_);
+                extract_current_file_ = p.current_file;
+            }
+            return !st.stop_requested();
+        };
+
+        const bool ok = arcade_hd
+                            ? extract_arcade_hd_assets(source_iso, paths, cb, &err)
+                            : extract_base_game_assets(source_iso, paths, cb, &err);
+        {
+            std::lock_guard lock(extract_mutex_);
+            if (ok) {
+                extract_status_msg_ = arcade_hd
+                                          ? "F-Zero AX high-resolution textures extracted successfully."
+                                          : "F-Zero GX game assets extracted successfully.";
+            } else {
+                extract_error_msg_ = err.empty() ? "Extraction failed." : err;
+            }
+        }
+        extract_finished_ok_.store(ok);
+        extract_running_.store(false);
+        extract_finished_dirty_.store(true);
+    });
 }
 
 void OverlayUI::try_mount_configured_rom() {
@@ -141,8 +292,12 @@ void OverlayUI::try_mount_configured_rom() {
     if (config_.rom_path.empty()) {
         return;
     }
+    std::filesystem::path arcade_dir;
+    if (config_.use_arcade_hd_textures && has_valid_arcade_hd_assets(paths_)) {
+        arcade_dir = paths_.assets_arcade_hd_dir;
+    }
     std::string err;
-    if (disc_.mount(config_.rom_path, config_.mod_override_dir, &err)) {
+    if (disc_.mount(config_.rom_path, config_.mod_override_dir, &err, arcade_dir)) {
         const auto& h = disc_.header();
         status_banner_ = "Mounted " + h.game_id + " (" + h.container_format + "/" +
                          h.compression_name + ") - " + std::to_string(disc_.file_count()) + " FST entries.";
@@ -214,6 +369,36 @@ void OverlayUI::start_rom_file_picker() {
         config_.rom_path.empty() ? nullptr : config_.rom_path.c_str(), false);
 }
 
+void OverlayUI::start_extract_base_iso_picker() {
+    static const SDL_DialogFileFilter filters[] = {
+        {"GameCube Disc Images", "iso;gcm;rvz;wia"},
+        {"All Files", "*"},
+    };
+    SDL_ShowOpenFileDialog(
+        [](void* userdata, const char* const* filelist, int) {
+            if (!userdata || !filelist || !filelist[0]) return;
+            auto* self = static_cast<OverlayUI*>(userdata);
+            std::lock_guard lock(self->dialog_mutex_);
+            self->pending_extract_base_pick_ = filelist[0];
+        },
+        this, window_, filters, 2, nullptr, false);
+}
+
+void OverlayUI::start_extract_arcade_iso_picker() {
+    static const SDL_DialogFileFilter filters[] = {
+        {"Triforce / GameCube Disc Images", "iso;gcm;rvz;wia"},
+        {"All Files", "*"},
+    };
+    SDL_ShowOpenFileDialog(
+        [](void* userdata, const char* const* filelist, int) {
+            if (!userdata || !filelist || !filelist[0]) return;
+            auto* self = static_cast<OverlayUI*>(userdata);
+            std::lock_guard lock(self->dialog_mutex_);
+            self->pending_extract_arcade_pick_ = filelist[0];
+        },
+        this, window_, filters, 2, nullptr, false);
+}
+
 void OverlayUI::start_mod_dir_picker() {
     SDL_ShowOpenFolderDialog(
         [](void* userdata, const char* const* filelist, int) {
@@ -264,10 +449,47 @@ void OverlayUI::draw() {
     if (!overlay_open_) {
         return;
     }
-    if (!config_.first_run_completed) {
+    if (show_asset_setup_) {
         draw_first_run_wizard();
     } else {
         draw_settings_window();
+    }
+}
+
+void OverlayUI::draw_extraction_progress_ui() {
+    if (extract_running_.load()) {
+        const float p = extract_progress_.load();
+        const uint64_t f_done = extract_files_done_.load();
+        const uint64_t f_tot = extract_files_total_.load();
+        const double mb_done = static_cast<double>(extract_bytes_done_.load()) / (1024.0 * 1024.0);
+        const double mb_tot = static_cast<double>(extract_bytes_total_.load()) / (1024.0 * 1024.0);
+        char overlay_txt[128];
+        std::snprintf(overlay_txt, sizeof(overlay_txt),
+                      "%s: %llu / %llu files (%.1f / %.1f MiB)",
+                      extract_is_arcade_.load() ? "Extracting Arcade HD" : "Extracting GameCube Assets",
+                      static_cast<unsigned long long>(f_done),
+                      static_cast<unsigned long long>(f_tot),
+                      mb_done, mb_tot);
+        ImGui::ProgressBar(p, ImVec2(-1.0f, 0.0f), overlay_txt);
+        std::string cur_file;
+        {
+            std::lock_guard lock(extract_mutex_);
+            cur_file = extract_current_file_;
+        }
+        if (!cur_file.empty()) {
+            ImGui::TextDisabled("Current: %s", cur_file.c_str());
+        }
+        if (ImGui::Button("Cancel Extraction")) {
+            extract_thread_.request_stop();
+        }
+    } else {
+        std::lock_guard lock(extract_mutex_);
+        if (!extract_status_msg_.empty()) {
+            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f), "%s", extract_status_msg_.c_str());
+        }
+        if (!extract_error_msg_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", extract_error_msg_.c_str());
+        }
     }
 }
 
@@ -300,46 +522,70 @@ void OverlayUI::draw_hud_badge() {
 void OverlayUI::draw_first_run_wizard() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(680.0f, 490.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f), ImGuiCond_FirstUseEver);
 
-    if (ImGui::Begin("F-Zero GX PC - First-Run Setup", nullptr,
+    if (ImGui::Begin("F-Zero GX PC - Asset Setup", nullptr,
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped(
-            "Welcome to F-Zero GX PC (Milestone 2).\n"
-            "No copyrighted game assets are distributed with this launcher. "
-            "Select your legally dumped F-Zero GX USA (GFZE01) disc image (.rvz / .iso / .gcm) "
-            "to mount the disc, play ADX music, and watch Sofdec .sfd FMVs, or continue into Calibration Mode.");
+            "Welcome to F-Zero GX PC.\n"
+            "No copyrighted game assets are included with this application. "
+            "Extract your legally dumped F-Zero GX GameCube image (.iso / .gcm / .rvz / .wia) once "
+            "into this installation, and optionally overlay high-resolution textures from an "
+            "F-Zero AX (Triforce arcade) image.");
+        ImGui::TextDisabled("Install directory: %s", paths_.assets_dir.string().c_str());
         ImGui::Separator();
 
-        char rom_buf[512]{};
-        copy_string_to_buf(config_.rom_path, rom_buf, sizeof(rom_buf));
-        if (ImGui::InputText("Disc Image Path", rom_buf, sizeof(rom_buf))) {
-            config_.rom_path = rom_buf;
-            config_dirty_ = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Browse ROM...")) {
-            start_rom_file_picker();
-        }
+        const bool base_ready = has_valid_base_assets(paths_);
+        const bool arcade_ready = has_valid_arcade_hd_assets(paths_);
+        const bool busy = extract_running_.load();
 
-        if (ImGui::Button("Verify & Mount Disc") && !config_.rom_path.empty()) {
-            try_mount_configured_rom();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Verify Logical ISO SHA-1") && !config_.rom_path.empty()) {
-            start_sha1_verification(disc_.is_mounted());
-        }
-
-        if (sha1_running_.load()) {
-            ImGui::ProgressBar(sha1_progress_.load(), ImVec2(-1.0f, 0.0f), "Hashing Logical Disc...");
+        ImGui::SeparatorText("1. F-Zero GX GameCube Assets (Required)");
+        if (base_ready) {
+            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f),
+                               "Installed: %s (%llu files, %.1f MiB)",
+                               asset_manifest_.base_game_id.c_str(),
+                               static_cast<unsigned long long>(asset_manifest_.base_file_count),
+                               static_cast<double>(asset_manifest_.base_total_bytes) / (1024.0 * 1024.0));
         } else {
-            std::lock_guard lock(sha1_mutex_);
-            if (!sha1_result_hex_.empty()) {
-                ImGui::TextColored(ImVec4(0.4f, 0.9f, 1.0f, 1.0f), "Logical ISO SHA-1: %s", sha1_result_hex_.c_str());
-            } else if (!sha1_error_.empty()) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", sha1_error_.c_str());
+            ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.30f, 1.0f), "Not installed yet.");
+        }
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button(base_ready ? "Re-extract from GameCube ISO..." : "Extract from GameCube ISO...",
+                          ImVec2(280.0f, 34.0f))) {
+            start_extract_base_iso_picker();
+        }
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        ImGui::SeparatorText("2. F-Zero AX Arcade High-Res Textures (Optional)");
+        if (arcade_ready) {
+            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f),
+                               "Installed: %s (%llu texture files, %.1f MiB)",
+                               asset_manifest_.arcade_game_id.c_str(),
+                               static_cast<unsigned long long>(asset_manifest_.arcade_file_count),
+                               static_cast<double>(asset_manifest_.arcade_total_bytes) / (1024.0 * 1024.0));
+        } else {
+            ImGui::TextDisabled("Optional: select a Triforce F-Zero AX .iso / .gcm / .rvz to extract HD .tpl textures.");
+        }
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button(arcade_ready ? "Re-extract from Arcade ISO..." : "Extract from Arcade ISO (HD Textures)...",
+                          ImVec2(310.0f, 34.0f))) {
+            start_extract_arcade_iso_picker();
+        }
+        ImGui::EndDisabled();
+        if (arcade_ready) {
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Enable Arcade HD Textures", &config_.use_arcade_hd_textures)) {
+                config_dirty_ = true;
+                save_config(paths_.config_file, config_);
+                if (base_ready && !game_running_) {
+                    try_mount_extracted_assets();
+                }
             }
         }
+
+        ImGui::Spacing();
+        draw_extraction_progress_ui();
 
         if (!status_banner_.empty()) {
             ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f), "%s", status_banner_.c_str());
@@ -348,33 +594,29 @@ void OverlayUI::draw_first_run_wizard() {
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", error_banner_.c_str());
         }
 
-        ImGui::Spacing();
-        ImGui::Text("Quick Display Preset:");
-        int backend_idx = static_cast<int>(config_.shader_backend);
-        const char* backends[] = {"None (Sharp)", "Built-in CRT Shader", "librashader (.slangp)"};
-        if (ImGui::Combo("CRT / Shader Mode", &backend_idx, backends, 3)) {
-            config_.shader_backend = static_cast<ShaderBackendMode>(backend_idx);
-            config_dirty_ = true;
-            renderer_.apply_video_config(config_);
-            renderer_.reload_librashader(config_);
-        }
-
         ImGui::Separator();
-        if (disc_.is_mounted()) {
-            if (ImGui::Button("Open Disc & Asset Browser", ImVec2(240.0f, 36.0f))) {
-                config_.first_run_completed = true;
-                save_config(paths_.config_file, config_);
-                overlay_open_ = true;
-            }
-            ImGui::SameLine();
-        }
-        if (ImGui::Button("Continue to Calibration / Test Scene", ImVec2(270.0f, 36.0f))) {
+        ImGui::BeginDisabled(!base_ready || busy);
+        if (ImGui::Button("Launch F-Zero GX", ImVec2(220.0f, 38.0f))) {
             config_.first_run_completed = true;
             save_config(paths_.config_file, config_);
-            overlay_open_ = false;
+            if (try_mount_extracted_assets()) {
+                show_asset_setup_ = false;
+                overlay_open_ = false;
+                boot_requested_ = true;
+            }
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Quit", ImVec2(90.0f, 36.0f))) {
+        ImGui::BeginDisabled(busy);
+        if (ImGui::Button("Open Settings / Direct ISO Mode", ImVec2(250.0f, 38.0f))) {
+            config_.first_run_completed = true;
+            save_config(paths_.config_file, config_);
+            show_asset_setup_ = false;
+            overlay_open_ = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Quit", ImVec2(90.0f, 38.0f))) {
             quit_requested_ = true;
         }
     }
@@ -461,6 +703,62 @@ void OverlayUI::draw_settings_window() {
 void OverlayUI::tab_general_rom() {
     ImGui::Text("Config File: %s", paths_.config_file.string().c_str());
 
+    ImGui::SeparatorText("Installed Game Assets");
+    const bool base_ready = has_valid_base_assets(paths_);
+    const bool arcade_ready = has_valid_arcade_hd_assets(paths_);
+    const bool busy = extract_running_.load();
+
+    if (base_ready) {
+        ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f),
+                           "GameCube Base: %s (%llu files, %.1f MiB)",
+                           asset_manifest_.base_game_id.c_str(),
+                           static_cast<unsigned long long>(asset_manifest_.base_file_count),
+                           static_cast<double>(asset_manifest_.base_total_bytes) / (1024.0 * 1024.0));
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.30f, 1.0f), "GameCube Base: Not extracted");
+    }
+
+    if (arcade_ready) {
+        ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.50f, 1.0f),
+                           "Arcade HD Textures: %s (%llu texture files, %.1f MiB)",
+                           asset_manifest_.arcade_game_id.c_str(),
+                           static_cast<unsigned long long>(asset_manifest_.arcade_file_count),
+                           static_cast<double>(asset_manifest_.arcade_total_bytes) / (1024.0 * 1024.0));
+    } else {
+        ImGui::TextDisabled("Arcade HD Textures: Not extracted");
+    }
+
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Extract / Re-extract GameCube ISO...")) {
+        start_extract_base_iso_picker();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Extract / Re-extract Arcade HD ISO...")) {
+        start_extract_arcade_iso_picker();
+    }
+    ImGui::EndDisabled();
+
+    if (arcade_ready) {
+        if (ImGui::Checkbox("Use F-Zero AX High-Resolution Textures", &config_.use_arcade_hd_textures)) {
+            config_dirty_ = true;
+            save_config(paths_.config_file, config_);
+            if (game_running_) {
+                assets_need_restart_ = true;
+            } else if (base_ready) {
+                try_mount_extracted_assets();
+            } else if (!config_.rom_path.empty()) {
+                try_mount_configured_rom();
+            }
+        }
+    }
+
+    draw_extraction_progress_ui();
+    if (assets_need_restart_) {
+        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.25f, 1.0f),
+                           "Updated assets/overlays will take effect the next time F-Zero GX is launched.");
+    }
+
+    ImGui::SeparatorText("Mod Overrides & Direct ISO Mount (Advanced)");
     char rom_buf[512]{};
     copy_string_to_buf(config_.rom_path, rom_buf, sizeof(rom_buf));
     if (ImGui::InputText("ROM Path (.rvz/.iso/.gcm)", rom_buf, sizeof(rom_buf))) {

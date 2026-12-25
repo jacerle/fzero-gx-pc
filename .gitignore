@@ -3,6 +3,7 @@ build/
 out/
 cmake-build-*/
 .cache/
+.flatpak-builder/
 compile_commands.json
 
 # IDE / OS

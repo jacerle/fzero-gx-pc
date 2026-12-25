@@ -22,6 +22,7 @@ endif()
 
 include(FetchContent)
 include(CTest)
+include(GNUInstallDirs)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(PkgConfig QUIET)
@@ -62,8 +63,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(volk)
 
-# Zstandard (prefer installed package, fallback to FetchContent)
+# Zstandard (prefer installed CMake config or pkg-config, fallback to FetchContent)
 find_package(zstd CONFIG QUIET)
+if(NOT TARGET zstd::libzstd AND NOT TARGET zstd::libzstd_shared AND NOT TARGET zstd::libzstd_static AND PkgConfig_FOUND)
+    pkg_check_modules(ZSTD_PKG QUIET IMPORTED_TARGET libzstd)
+endif()
 add_library(fzgx_zstd INTERFACE)
 if(TARGET zstd::libzstd)
     target_link_libraries(fzgx_zstd INTERFACE zstd::libzstd)
@@ -71,7 +75,12 @@ elseif(TARGET zstd::libzstd_shared)
     target_link_libraries(fzgx_zstd INTERFACE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
     target_link_libraries(fzgx_zstd INTERFACE zstd::libzstd_static)
+elseif(TARGET PkgConfig::ZSTD_PKG)
+    target_link_libraries(fzgx_zstd INTERFACE PkgConfig::ZSTD_PKG)
 else()
+    if(FETCHCONTENT_FULLY_DISCONNECTED)
+        message(FATAL_ERROR "libzstd not found via CMake or pkg-config while FETCHCONTENT_FULLY_DISCONNECTED=ON")
+    endif()
     message(STATUS "zstd not found locally; fetching facebook/zstd via FetchContent...")
     set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -179,12 +188,19 @@ add_custom_command(
 add_custom_target(fzgx_shaders DEPENDS "${EMBEDDED_SHADERS_HEADER}")
 
 # Warning flags helper
+option(FZGX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in port-owned code" OFF)
 function(fzgx_apply_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4)
+        if(FZGX_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+        if(FZGX_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
     endif()
 endfunction()
 
@@ -195,6 +211,7 @@ add_library(fzgx_core STATIC
     src/disc/sha1.cpp
     src/disc/disc_image.cpp
     src/disc/rvz_backend.cpp
+    src/disc/asset_extractor.cpp
     src/assets/avlz.cpp
     src/assets/u8_arc.cpp
     src/assets/gx_texture.cpp
@@ -321,7 +338,13 @@ set(FZGX_DECOMP_GNU_ERROR_FLAGS
     -Werror=int-conversion
 )
 add_library(fzgx_decomp_env INTERFACE)
-target_include_directories(fzgx_decomp_env INTERFACE ${FZGX_DECOMP_INCLUDE_DIRS})
+target_include_directories(fzgx_decomp_env INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
+target_include_directories(fzgx_decomp_env SYSTEM INTERFACE
+    "${FZGX_DECOMP_DIR}/include"
+)
 target_compile_definitions(fzgx_decomp_env INTERFACE BUILD_VERSION=0 VERSION_GFZE01)
 if(MSVC)
     target_compile_options(fzgx_decomp_env INTERFACE
@@ -521,6 +544,21 @@ if(WIN32)
     add_custom_command(TARGET fzero-gx-pc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:fzero-gx-pc>
+    )
+endif()
+
+install(TARGETS fzero-gx-pc
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+if(UNIX AND NOT APPLE)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/io.github.fzerogx.FZeroGXPC.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/io.github.fzerogx.FZeroGXPC.metainfo.xml"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/io.github.fzerogx.FZeroGXPC.svg"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
     )
 endif()
 

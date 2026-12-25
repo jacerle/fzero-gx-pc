@@ -62,6 +62,7 @@ struct AppConfig {
     std::string card_slot_a_dir{};
     std::string card_slot_b_dir{};
     bool first_run_completed{false};
+    bool use_arcade_hd_textures{true};
 
     // Video & Aspect
     int internal_resolution_scale{2}; // 1x..8x (1x = 640x480 base)

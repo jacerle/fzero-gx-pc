@@ -6,6 +6,7 @@
 #include "audio/audio_engine.hpp"
 #include "core/config.hpp"
 #include "core/paths.hpp"
+#include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "game/dol_rel_loader.hpp"
 #include "input/input_manager.hpp"
@@ -32,7 +33,8 @@ public:
               InputManager& input,
               AudioEngine& audio,
               SofdecPlayer& sofdec,
-              VulkanRenderer& renderer);
+              VulkanRenderer& renderer,
+              bool allow_auto_boot = true);
     ~OverlayUI();
 
     bool is_overlay_open() const { return overlay_open_; }
@@ -70,11 +72,17 @@ private:
     void open_arc_bytes(std::span<const uint8_t> arc_bytes, const std::string& label);
 
     void start_rom_file_picker();
+    void start_extract_base_iso_picker();
+    void start_extract_arcade_iso_picker();
     void start_mod_dir_picker();
     void start_preset_file_picker();
     void start_librashader_lib_picker();
     void start_sha1_verification(bool logical_disc_stream);
+    void start_asset_extraction(const std::filesystem::path& source_iso, bool arcade_hd);
     void try_mount_configured_rom();
+    bool try_mount_extracted_assets();
+    void refresh_asset_manifest();
+    void draw_extraction_progress_ui();
 
     SDL_Window* window_{nullptr};
     AppPaths paths_;
@@ -87,14 +95,17 @@ private:
     VulkanRenderer& renderer_;
 
     bool overlay_open_{false};
+    bool show_asset_setup_{false};
     bool quit_requested_{false};
     bool config_dirty_{false};
     bool boot_requested_{false};
     bool game_running_{false};
+    bool assets_need_restart_{false};
     std::string boot_status_;
     std::string status_banner_;
     std::string error_banner_;
     std::string asset_action_status_;
+    AssetManifest asset_manifest_{};
 
     // Parsed executable & asset inspector state
     std::optional<DolInfo> dol_info_;
@@ -117,9 +128,27 @@ private:
     std::string sha1_result_hex_;
     std::string sha1_error_;
 
+    // Async asset extraction state
+    std::jthread extract_thread_;
+    std::mutex extract_mutex_;
+    std::atomic<bool> extract_running_{false};
+    std::atomic<bool> extract_is_arcade_{false};
+    std::atomic<bool> extract_finished_ok_{false};
+    std::atomic<bool> extract_finished_dirty_{false};
+    std::atomic<float> extract_progress_{0.0f};
+    std::atomic<uint64_t> extract_files_done_{0};
+    std::atomic<uint64_t> extract_files_total_{0};
+    std::atomic<uint64_t> extract_bytes_done_{0};
+    std::atomic<uint64_t> extract_bytes_total_{0};
+    std::string extract_current_file_;
+    std::string extract_status_msg_;
+    std::string extract_error_msg_;
+
     // Pending path picks delivered from SDL3 async file dialog callback
     std::mutex dialog_mutex_;
     std::string pending_rom_pick_;
+    std::string pending_extract_base_pick_;
+    std::string pending_extract_arcade_pick_;
     std::string pending_mod_dir_pick_;
     std::string pending_preset_pick_;
     std::string pending_libra_lib_pick_;

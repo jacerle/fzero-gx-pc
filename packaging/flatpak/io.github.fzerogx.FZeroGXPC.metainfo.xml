@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.fzerogx.FZeroGXPC</id>
+  <name>F-Zero GX PC</name>
+  <summary>Native PC port of F-Zero GX</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      F-Zero GX PC is a native 64-bit PC port of F-Zero GX featuring a Vulkan 1.3 GX renderer,
+      Hor+ widescreen support, &gt;60 FPS render interpolation, Dolphin-compatible GCI memory card
+      saves, and optional F-Zero AX arcade high-resolution texture overlays.
+    </p>
+    <p>
+      No copyrighted game assets are distributed with this application. On first launch, you will
+      be prompted to extract assets from your legally dumped F-Zero GX GameCube image (and
+      optionally an F-Zero AX arcade image for high-resolution textures).
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.fzerogx.FZeroGXPC.desktop</launchable>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-25">
+      <description>
+        <p>Initial Flatpak release with startup ISO/RVZ asset extraction and F-Zero AX HD texture overlay support.</p>
+      </description>
+    </release>
+  </releases>
+</component>
