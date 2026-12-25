@@ -1,0 +1,35 @@
+--- a/src/rel/main_rel/background.c
++++ b/src/rel/main_rel/background.c
+@@ -56,6 +56,7 @@
+ #include "msl/stdio.h"
+ #include "rel/main_rel/heap.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .skl & .mta converters */
+ #include "game/light.h"
+ #include "game/hud_source.h"
+ #include "psvec_set_xyz.h"
+@@ -2300,6 +2301,7 @@
+                             skl[j] = alloc_from_heap(__OSCurrHeap, skl_size, "background.c", 0x8F5);
+                             load_read(&info, skl[j], skl_size, 0);
+                             load_close(&info);
++                            fzgx_skl_to_host_order(skl[j]);
+                         }
+                     }
+                     if (skl[j] != NULL) {
+@@ -2317,6 +2319,7 @@
+                             mta[j] = alloc_from_heap(__OSCurrHeap, mta_size, "background.c", 0x907);
+                             load_read(&info, mta[j], mta_size, 0);
+                             load_close(&info);
++                            mta[j] = (MotionArchive *)fzgx_mta_prepare(mta[j], mta_size);
+                         }
+                     }
+                     if (mta[j] != NULL) {
+@@ -2341,7 +2344,7 @@
+ 
+     for (i = 0; i < 5; i++) {
+         if (background_motions != 0 && first != 0 && *first != 0) {
+-            alloc_free_to_heap(__OSCurrHeap, *first, "background.c", 0x922);
++            alloc_free_to_heap(__OSCurrHeap, fzgx_mta_release(*first), "background.c", 0x922);
+             *first = 0;
+         }
+         if (background_skeletons != 0 && second != 0 && *second != 0) {

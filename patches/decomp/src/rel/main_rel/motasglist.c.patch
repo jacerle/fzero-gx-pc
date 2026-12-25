@@ -1,0 +1,39 @@
+--- a/src/rel/main_rel/motasglist.c
++++ b/src/rel/main_rel/motasglist.c
+@@ -2,6 +2,7 @@
+ #include "rel/main_rel/game_b_api.h"
+ #include "dolphin/os_address.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .mal & .mta converters */
+ #include "rel/main_rel/heap.h"
+ #include "rel/main_rel/motasglist.h"
+ #include "msl/math.h"
+@@ -45,9 +46,10 @@
+     MotaFile *src_file = file;
+     s32 i;
+ 
++    fzgx_mal_to_host_order(src_file); /* fzgx-pc: .mal to host order */
+     out->character = src_file->character;
+     out->flags = src_file->flags | MOTA_FILE;
+-    out->motions = alloc_from_heap(__OSCurrHeap, OSRoundUp32B(src_file->motion_count * 52), "motasglist.c", 0x67);
++    out->motions = alloc_from_heap(__OSCurrHeap, OSRoundUp32B(src_file->motion_count * (u32)sizeof(MotaMotion)), "motasglist.c", 0x67);
+     out->motion_count = src_file->motion_count;
+     out->group = 0;
+     out->archive = 0;
+@@ -55,7 +57,7 @@
+     out->key_count = src_file->key_count;
+     out->copied_18 = src_file->copied_18;
+     out->group_count = src_file->group_count;
+-    out->groups = alloc_from_heap(__OSCurrHeap, OSRoundUp32B(src_file->group_count * 12), "motasglist.c", 0x70);
++    out->groups = alloc_from_heap(__OSCurrHeap, OSRoundUp32B(src_file->group_count * (u32)sizeof(MotaGroup)), "motasglist.c", 0x70);
+     out->names = (char *)src_file + src_file->names;
+     out->skeleton_file = 0;
+     out->skeleton = 0;
+@@ -237,6 +239,7 @@
+     MotaMotion *motion;
+     s32 index;
+ 
++    archive = (MotionArchive *)fzgx_mta_prepare(archive, 0); /* fzgx-pc: .mta 64-bit rebuild */
+     list->archive = archive;
+     offset_table_relocate(archive);
+     if (list->flags & MOTA_FILE) {

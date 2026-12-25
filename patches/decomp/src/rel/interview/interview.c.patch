@@ -1,0 +1,21 @@
+--- a/src/rel/interview/interview.c
++++ b/src/rel/interview/interview.c
+@@ -45,6 +45,7 @@
+ #include "rel/main_rel/globals.h"
+ #include "game/main_rel/course_work.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: interview script 64-bit converter */
+ #include "game/movie_display.h"
+ #include "game/name_tables.h"
+ #include "game/sound_streams.h"
+@@ -94914,8 +94915,9 @@
+     }
+     {
+         const u32 size = OSRoundUp32B(load_get_size(&file));
+-        p = alloc_zeroed_from_heap(__OSCurrHeap, size, "interview.c", IV_LINE(0x118f, 0x1144));
++        p = alloc_zeroed_from_heap(__OSCurrHeap, size + 0x80, "interview.c", IV_LINE(0x118f, 0x1144));
+         load_read(&file, p, size, 0);
++        fzgx_interview_scripts_to_host_order(p, size);
+     }
+     load_close(&file);
+     for (i = 0, q = p; i < 16; i++, q++) {

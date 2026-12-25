@@ -1,0 +1,18 @@
+--- a/src/rel/main_rel/car.c
++++ b/src/rel/main_rel/car.c
+@@ -59,6 +59,7 @@
+ #include "msl/stdio.h"
+ #include "dolphin/os/OSError.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .fmi host-order converter */
+ #include "game/render_view.h"
+ #include "rel/main_rel/heap.h"
+ #include "dolphin/gx/GXStruct.h"
+@@ -1601,6 +1602,7 @@
+         car_get_file_name(id, fmi, common);
+         sprintf(fmi, car_str_fmt_fmi, fmi);
+         archive_copy_file(fmi, car, 0x320);
++        fzgx_fmi_to_host_order(car); /* fzgx-pc: CarFmi to host order */
+     }
+     if (car->fmi.part_count != 0 && car->part_mtxs == NULL) {
+         car->part_mtxs = alloc_from_heap(__OSCurrHeap, car->fmi.part_count * sizeof(Mtx), car_str_file, 0x4C0);

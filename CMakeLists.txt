@@ -410,6 +410,11 @@ fzgx_decomp_sources(FZGX_DECOMP_DOL_SOURCES
 add_library(fzgx_decomp STATIC
     ${FZGX_DECOMP_DOL_SOURCES}
     src/decomp_port/arc_host_order.c
+    src/decomp_port/converters/tpl_gma_conv.c
+    src/decomp_port/converters/course_conv.c
+    src/decomp_port/converters/anim_conv.c
+    src/decomp_port/converters/misc_conv.c
+    src/decomp_port/converters/save_conv.c
 )
 target_link_libraries(fzgx_decomp PUBLIC fzgx_decomp_env fzgx_sdk)
 
@@ -490,6 +495,7 @@ if(BUILD_TESTING)
         tests/test_sdk_card.c
         tests/test_decomp_layer.c
         tests/test_gx_host.c
+        tests/test_converters.c
     )
     target_link_libraries(fzgx_tests PRIVATE fzgx_core fzgx_boot)
     fzgx_apply_warnings(fzgx_tests)

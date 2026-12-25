@@ -1,0 +1,18 @@
+--- a/src/dol/sasnd/sasnd_core.c
++++ b/src/dol/sasnd/sasnd_core.c
+@@ -12,6 +12,7 @@
+ #include "msl/stdio.h"
+ #include "dolphin/os/OSAlloc.h"
+ #include "dolphin/types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: PACK sound bank converter */
+ #include "dolphin/hw_regs.h"
+ #include "sdk_addresses.h"
+ #include "dolphin/dvd.h"
+@@ -1140,6 +1141,7 @@
+         return -1;
+     }
+     if (sndState->bankState[bankIndex].loadedId == 0xFFFFFFFF) {
++        fzgx_snd_pack_to_host_order(data, 0); /* fzgx-pc: PACK header/bank/chunk to host order */
+         off = 0x20;
+         if (data->magic == 'gcax') {
+             if (data->type == 'DTPK') {

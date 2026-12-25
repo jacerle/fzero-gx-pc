@@ -1,6 +1,14 @@
 --- a/src/rel/main_rel/load.c
 +++ b/src/rel/main_rel/load.c
-@@ -430,9 +430,9 @@ u32 load_get_size(LoadHandle *handle) {
+@@ -26,6 +26,7 @@
+ #include "dolphin/ar.h"
+ #include "minmax.h"
+ #include "rel/main_rel/_prolog_api.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: BE archive header/entry helpers */
+ 
+ /* load_stream_kind */
+ #define STREAM_FILE 0
+@@ -430,9 +431,9 @@
  void *load_get_start_addr(LoadHandle *handle) {
      switch (handle->kind) {
      case 1:
@@ -12,3 +20,23 @@
      }
  }
  
+@@ -620,8 +621,8 @@
+         reset_exec();
+     }
+     header = (ARCHeader *)load_stream_buffer;
+-    size = OSRoundUp32B(header->fstSize);
+-    offset = header->fstStart;
++    fzgx_arc_header_get_fst(header, &offset, &size); /* fzgx-pc: header is BE before ARCInitHandle */
++    size = OSRoundUp32B(size);
+     archive->size = size + offset;
+     load_aram_read_busy = 1;
+     DCInvalidateRange(load_stream_buffer + offset, size);
+@@ -636,7 +637,7 @@
+     entry = (ArcFileEntry *)(load_stream_buffer + offset);
+     count = entry->size;
+     for (i = 0; i < count; i++, entry++) {
+-        if (entry->type == 0) {
++        if (fzgx_arc_entry_type(entry) == 0) { /* fzgx-pc: type is MSB of word 0 in host order */
+             slotAddr = entry->offset;
+             slotSize = entry->size;
+             slot = &load_slots[load_next_free_slot];

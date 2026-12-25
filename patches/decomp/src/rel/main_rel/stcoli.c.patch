@@ -1,0 +1,24 @@
+--- a/src/rel/main_rel/stcoli.c
++++ b/src/rel/main_rel/stcoli.c
+@@ -5,6 +5,7 @@
+ #include "dolphin/gx/GXPriv.h"
+ #include "dolphin/os_address.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: 64-bit host-order course converter */
+ #include "game/load_handle.h"
+ #include "rel/main_rel/load_api.h"
+ #include "rel/main_rel/som_api.h"
+@@ -284,6 +285,13 @@
+     }
+     som_decode_mem(compData, uncompData);
+     alloc_free_to_heap(__OSCurrHeap, compData, "stcoli.c", 0x189);
++    {
++        CourseFile *conv = (CourseFile *)fzgx_course_prepare(uncompData, uncompSize);
++        if (conv != NULL) {
++            alloc_free_to_heap(__OSCurrHeap, uncompData, "stcoli.c", 0x189);
++            uncompData = conv;
++        }
++    }
+ 
+     stcoli_data = uncompData;
+     if (stcoli_data->segments != NULL) {

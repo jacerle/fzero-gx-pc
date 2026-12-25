@@ -4,8 +4,9 @@
 - **Phase 0** complete (`2c21986` — Homebrew `cmake` + `gcc-16`, Step 1 build/test/smoke verified).
 - **Phase 1** complete (`133f218` — native `ar.c`, `os_thread.c`, `ai_dsp_exi_si.c`, `rel_registry.c`, OS low-memory globals, unit tests).
 - **Phase 2** complete (`3768814` — `main.dol`, `main_rel` 106 TUs, and all 13 gameplay `.rel` modules compiled statically with 7 downstream overlay patches).
-- **Phase 3** complete (`src/sdk/gx_host.c` + extended `GxStateProcessor` BP/CP/XF FIFO decoding, 0 missing `GX*` symbols).
-- **Next:** Phase 4 (`src/decomp_port/converters/`).
+- **Phase 3** complete (`9ced598` — `src/sdk/gx_host.c` + extended `GxStateProcessor` BP/CP/XF FIFO decoding, 0 missing `GX*` symbols).
+- **Phase 4** complete (`src/decomp_port/converters/` — `.arc`, `.tpl`, `.gma`, `COLI_COURSE`, `.skl`/`.mta`/`.mal`, `.fmi`/`livecam`/`interview`/`.ltt`/`PACK`, and Dolphin-compatible `SaveData`/`GameProgress`/`MachineRecord`/`Ghost` converters + downstream overlay hooks + unit tests).
+- **Next:** Phase 5 (Boot Bring-Up).
 
 **Decomp tree:** `/home/erlend/Projects/fzero-gx-decomp` (`main` at `71235fb2a`, R1–R7 host-C11 ready; `fzero-gx-pc` `CMakeLists.txt` accepts `-DFZGX_DECOMP_DIR=/home/erlend/Projects/fzero-gx-decomp`).
 

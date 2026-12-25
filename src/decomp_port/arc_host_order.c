@@ -23,3 +23,23 @@ void fzgx_arc_to_host_order(void *archive) {
         nodes[i] = fzgx_bswap32(nodes[i]);
     }
 }
+
+void fzgx_arc_header_get_fst(const void *header_buf, u32 *out_fst_start, u32 *out_fst_size) {
+    const u32 *h = (const u32 *)header_buf;
+    if (h == NULL) {
+        if (out_fst_start != NULL) *out_fst_start = 0u;
+        if (out_fst_size != NULL) *out_fst_size = 0u;
+        return;
+    }
+    if (h[0] == FZGX_U8_ARC_MAGIC) {
+        if (out_fst_start != NULL) *out_fst_start = h[1];
+        if (out_fst_size != NULL) *out_fst_size = h[2];
+    } else {
+        if (out_fst_start != NULL) *out_fst_start = fzgx_bswap32(h[1]);
+        if (out_fst_size != NULL) *out_fst_size = fzgx_bswap32(h[2]);
+    }
+}
+
+u8 fzgx_arc_entry_type(const void *entry) {
+    return (u8)((*(const u32 *)entry) >> 24);
+}

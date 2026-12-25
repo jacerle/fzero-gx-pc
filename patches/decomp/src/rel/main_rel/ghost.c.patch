@@ -1,0 +1,21 @@
+--- a/src/rel/main_rel/ghost.c
++++ b/src/rel/main_rel/ghost.c
+@@ -47,6 +47,7 @@
+ #include "dolphin/os/OSError.h"
+ #include "rel/main_rel/heap.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: disc ghost BE -> host LE */
+ #include "game/memcard_request.h"
+ #include "game/main_rel/parts.h"
+ #include "game/vec3.h"
+@@ -2937,8 +2938,10 @@
+     idx = (mode_current == MD_STORY) ? 0 : ghost_count - 1;
+     src = ghost_file_buffer;
+     mem_util_copy(ghost_records[idx], src, sizeof(GhostHeader));
++    fzgx_ghost_header_bswap(&ghost_records[idx]->header);
+     buf = (alloc_zeroed_from_heap(__OSCurrHeap, sizeof(GhostFrame) * GHOST_MAX_FRAMES, "ghost.c", GHOST_LINE(0x106E)));
+     mem_util_copy(buf, src + 0x28, sizeof(GhostFrame) * GHOST_MAX_FRAMES);
++    fzgx_ghost_frames_bswap(buf, GHOST_MAX_FRAMES);
+     ghost_car_numbers[idx] = ghost_records[idx]->header.car;
+ 
+     if (ghost_frame_times[idx] != NULL) {

@@ -1,0 +1,18 @@
+--- a/src/rel/main_rel/bitmap.c
++++ b/src/rel/main_rel/bitmap.c
+@@ -20,6 +20,7 @@
+ 
+ #include "game/game_main.h"
+ #include "rel/main_rel/sprite_api.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .tpl host-order converter */
+ extern u8 bitmap_lz_header[32];
+ uintptr_t bitmap_stored_images;
+ u8 bitmap_image_name_buf[52];
+@@ -115,6 +116,7 @@ s32 bitmap_load_common(BitmapResource *record, s32 heap_id, s32 to_arena, s32 al
+         load_read(&info, hdr, sizeC, 0);
+         load_close(&info);
+     }
++    fzgx_tpl_to_host_order(hdr); /* fzgx-pc: .tpl header + table to host order */
+ #if VERSION == VERSION_PAL
+     /* PAL rebuilds the texture header only when it allocated a new buffer. */
+     if (allocate != 0) {

@@ -1,0 +1,34 @@
+--- a/src/rel/main_rel/live_camera.c
++++ b/src/rel/main_rel/live_camera.c
+@@ -24,6 +24,7 @@
+ #include "game/main_rel/car_types.h"
+ #include "game/mode.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: livecam host-order converters */
+ #include "game/load_handle.h"
+ #include "rel/main_rel/load_api.h"
+ #include "rel/main_rel/bitmap_api.h"
+@@ -1634,6 +1635,7 @@
+     live_camera_table = alloc_zeroed_from_heap(__OSCurrHeap, size, (const char *)live_camera_str_live_camera_c, LIVECAM_SRC_LINE(0x58D));
+     load_read(&file, live_camera_table, size, 0);
+     load_close(&file);
++    fzgx_livecam_keys_to_host_order(live_camera_table, live_camera_table_num);
+ 
+     if (stage_get_course_id() == COURSE_WINNING) {
+         av_file_change_dir(live_camera_str_parent_dir);
+@@ -1650,6 +1652,7 @@
+     live_camera_course_records = alloc_zeroed_from_heap(__OSCurrHeap, size, (const char *)live_camera_str_live_camera_c, LIVECAM_SRC_LINE(0x5A5));
+     load_read(&file, live_camera_course_records, size, 0);
+     load_close(&file);
++    fzgx_livecam_records_to_host_order(live_camera_course_records, live_camera_course_record_num);
+ 
+     sprintf(path, live_camera_str_ball_bin_format, game_get_course_id());
+     if (load_open(path, &file) == 0) {
+@@ -1661,6 +1664,7 @@
+     live_camera_ball_points = alloc_zeroed_from_heap(__OSCurrHeap, size, (const char *)live_camera_str_live_camera_c, LIVECAM_SRC_LINE(0x5B6));
+     load_read(&file, live_camera_ball_points, size, 0);
+     load_close(&file);
++    fzgx_livecam_balls_to_host_order(live_camera_ball_points, live_camera_ball_point_num);
+ 
+     av_file_change_dir(live_camera_str_parent_dir);
+ }

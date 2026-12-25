@@ -1,0 +1,18 @@
+--- a/src/rel/main_rel/sel_static_disp_d.c
++++ b/src/rel/main_rel/sel_static_disp_d.c
+@@ -12,6 +12,7 @@
+ #include "game/machine_parameters.h"
+ #include "game/machine_record.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .fmi host-order converter */
+ #include "rel/main_rel/load_api.h"
+ #include "rel/main_rel/objput_api.h"
+ #include "dol/gxutil.h"
+@@ -364,6 +365,7 @@
+         }
+         sprintf(fmi, "parts_%s.fmi", names[part]);
+         archive_copy_file(fmi, &parts[kind].fmi, sizeof(parts[kind].fmi));
++        fzgx_fmi_to_host_order(&parts[kind].fmi); /* fzgx-pc: CarFmi to host order */
+     }
+ }
+ /* fzgx:end parts_load_car */

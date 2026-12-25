@@ -1,0 +1,62 @@
+--- a/src/rel/main_rel/spline_d.c
++++ b/src/rel/main_rel/spline_d.c
+@@ -10,6 +10,7 @@
+ #include "rel/main_rel/sel_static_disp_d_api.h"
+ #include "dol/av.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: GameProgress BE/LE swap */
+ #include "game/mode.h"
+ #include "game/game_progress.h"
+ #include "game/name_tables.h"
+@@ -463,25 +464,30 @@
+     for (i = 0; i < 32; i++) {
+         tick += ((key & (1 << order[i])) >> order[i]) << i;
+     }
+-    src = (u8 *)save;
+-    key_pos = src + 0x60;
+-    *(u32 *)key_pos = tick;
+-    game_rand_seed = tick ^ 0xcae87fb5;
+-    out = dst;
+-    for (i = 0; i < 0x5360; i++) {
+-        if (src < key_pos || key_pos + 4 <= src) {
+-            *out = *src ^ (game_progress_next_rand() % 255 + 1);
+-        } else {
+-            *out = *src;
++    { /* fzgx-pc: swap a temporary copy to BE so .gci saves stay Dolphin-compatible */
++        GameProgress be_copy = *save;
++        fzgx_game_progress_bswap(&be_copy);
++        src = (u8 *)&be_copy;
++        key_pos = src + 0x60;
++        *(u32 *)key_pos = fzgx_bswap32(tick);
++        game_rand_seed = tick ^ 0xcae87fb5;
++        out = dst;
++        for (i = 0; i < 0x5360; i++) {
++            if (src < key_pos || key_pos + 4 <= src) {
++                *out = *src ^ (game_progress_next_rand() % 255 + 1);
++            } else {
++                *out = *src;
++            }
++            src++;
++            out++;
+         }
+-        src++;
+-        out++;
+     }
+ }
+ 
+ void game_progress_unscramble(u8 *src, u8 *dst) {
++    u8 *dst_start = dst;
+     u8 *key_pos = src + 0x60;
+-    u32 seed = *(u32 *)key_pos ^ 0xcae87fb5;
++    u32 seed = fzgx_be32(key_pos) ^ 0xcae87fb5; /* fzgx-pc: BE seed on disk */
+     s32 value;
+     u32 i;
+ 
+@@ -498,6 +504,7 @@
+         src++;
+         dst++;
+     }
++    fzgx_game_progress_bswap(dst_start); /* fzgx-pc: BE -> host LE */
+ }
+ void game_progress_init_owned_courses(void) {
+     game_progress_clear_owned_courses();

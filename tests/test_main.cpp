@@ -30,6 +30,7 @@ extern "C" void fzgx_test_sdk_card(void);   // tests/test_sdk_card.c
 extern "C" void fzgx_test_boot_entry(void); // tests/test_sdk.c
 extern "C" void fzgx_test_decomp_layer(void);
 extern "C" void fzgx_test_gx_host(void);
+extern "C" void fzgx_test_converters(void);
 extern "C" void fzgx_test_gx_end_to_end_setup(void); // tests/test_decomp_layer.c
 
 namespace {
@@ -1101,6 +1102,7 @@ int main() {
     test_input_calibration_math();
     test_mwcc_shims();
     fzgx_test_decomp_layer();
+    fzgx_test_converters();
     test_avlz_decompress();
     test_u8_arc_parser();
     test_gx_texture_decoders();

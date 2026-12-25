@@ -1,0 +1,56 @@
+--- a/src/dol/av/avload.c
++++ b/src/dol/av/avload.c
+@@ -11,6 +11,7 @@
+ #include "msl/stdio.h"
+ #include "dolphin/os/OSError.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .tpl & .gma host-order converters */
+ 
+ 
+ 
+@@ -84,6 +85,13 @@ AvModel *av_load_single_model(const char *path, struct AvTextureList *textures)
+     av_load_read_func(handle, model, size, 0);
+     av_load_close_func(handle);
+     av_load_after_close_func(handle);
++    {
++        AvModel *converted = (AvModel *)fzgx_gma_convert_single_model_alloc(model, size, av_load_alloc_func);
++        if (converted != NULL) {
++            av_load_free_func(model);
++            model = converted;
++        }
++    }
+     if (*(u32 *)model != 'GCMF') {
+         OSReport("invalid model format<%s>\n", path);
+         return NULL;
+@@ -167,6 +177,7 @@ void av_load_free_model_archive(AvModelArchive *archive) {
+     if (archive->textureObjects != NULL) {
+         av_load_free_func(archive->textureObjects);
+     }
++    fzgx_gma_release_archive(archive); /* fzgx-pc: release converted .gma buffer */
+     if (!(archive->flags & AV_MODEL_ARCHIVE_CALLER_STORAGE)) {
+         av_load_free_func(archive);
+     }
+@@ -266,6 +277,7 @@ struct AvTextureList *av_load_texture_list(const char *path) {
+     av_load_read_func(handle, file, size, 0);
+     av_load_close_func(handle);
+     av_load_after_close_func(handle);
++    fzgx_tpl_to_host_order(file); /* fzgx-pc: .tpl header + table to host order */
+     list->count = file->count;
+     list->entries = file->entries;
+     list->file = file;
+@@ -289,6 +301,7 @@ struct AvTextureList *av_load_texture_list_from_aram(u32 address, u32 size) {
+     ARStartDMA(1, (uintptr_t)file, address, size);
+     while (ARGetDMAStatus() != 0) {
+     }
++    fzgx_tpl_to_host_order(file); /* fzgx-pc: .tpl header + table to host order */
+     list->count = file->count;
+     list->entries = file->entries;
+     list->file = file;
+@@ -306,6 +319,7 @@ struct AvTextureList *av_load_texture_list_from_memory(AvTextureFile *file, stru
+         }
+         allocated = 1;
+     }
++    fzgx_tpl_to_host_order(file); /* fzgx-pc: .tpl header + table to host order */
+     list->count = file->count;
+     list->entries = file->entries;
+     list->file = file;

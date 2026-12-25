@@ -1,0 +1,26 @@
+--- a/src/rel/main_rel/motasglist_b.c
++++ b/src/rel/main_rel/motasglist_b.c
+@@ -5,6 +5,7 @@
+ #include "dol/mathutil_quat.h"
+ #include "rel/main_rel/game_b_api.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: .skl & .mta converters */
+ #include "dol/mathutil.h"
+ #include "msl/string.h"
+ #include "msl/math.h"
+@@ -78,6 +79,7 @@
+     Quat *quat;
+     Quat *quat2;
+ 
++    fzgx_skl_to_host_order(file); /* fzgx-pc: .skl to host order */
+     skeleton->step = 1.0f;
+     skeleton->count = *file;
+     skeleton->joints = joints;
+@@ -139,6 +141,7 @@
+ }
+ 
+ void skl_set_motion_table(Skeleton *skeleton, MotionArchive *motions) {
++    motions = (MotionArchive *)fzgx_mta_prepare(motions, 0); /* fzgx-pc: .mta 64-bit rebuild */
+     skeleton->motions = motions;
+     offset_table_relocate(motions);
+ }
