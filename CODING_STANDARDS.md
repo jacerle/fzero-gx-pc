@@ -13,5 +13,9 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Never dereference `image_ptr` inside `GXInitTexObj*` (buffers may be uninitialized, EFB targets, or populated later), and always pass the resolved host pointer (`s_tex_ptrs[handle_id]`, never a synthetic `GXGetTexObjData` handle) to `fzgx_gx_register_texture`.
 - Key live Vulkan texture and descriptor-set caches by per-handle generation and defer-retire replaced GPU resources per `kFramesInFlight` slot so heap-reused TPL addresses never display stale textures or trigger in-flight Vulkan hazards.
 
+## Host Subsystems (Input & Shaders)
+- Route all host gamepad rumble through `RumbleLimiter` (`src/input/rumble_limiter.hpp`) so `PADControlMotor` 60 Hz repeats and `RUMBLE_HALF` PWM stay rate-limited and deduplicated while stops go out immediately; honour `ControllerPortConfig::rumble_enabled` and resolve the port's bound `SDL_JoystickID`.
+- Keep GLSL `layout(push_constant)` blocks (`shaders/*.frag`) and their matching C++ `*PushConstants` structs (`src/video/vulkan_renderer.cpp`) in strict field-order lockstep.
+
 ## Testing
-- Add unit tests in `tests/` for every new SDK subsystem, GX decoder path, asset extractor/mount behavior, or asset converter.
+- Add unit tests in `tests/` for every new SDK subsystem, GX decoder path, input limiter/calibration helper, asset extractor/mount behavior, or asset converter.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "input/rumble_limiter.hpp"
 
 #include <SDL3/SDL.h>
 #include <array>
@@ -92,7 +93,16 @@ private:
         SDL_Gamepad* handle{nullptr};
         std::string name;
     };
+    struct PortRumbleState {
+        SDL_JoystickID bound_id{0};
+        bool rumble_enabled{true};
+        RumbleLimiter limiter{};
+    };
+    SDL_Gamepad* find_pad_by_id(SDL_JoystickID id) const;
+    SDL_Gamepad* resolve_rumble_pad(int port) const;
+
     std::vector<OpenPad> open_pads_;
+    std::array<PortRumbleState, 4> port_rumble_{};
     bool prev_chord_held_{false};
 };
 

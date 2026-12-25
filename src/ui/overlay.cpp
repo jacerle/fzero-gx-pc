@@ -1390,7 +1390,7 @@ void OverlayUI::tab_shaders() {
                 d.internal_width, d.internal_height, d.swapchain_width, d.swapchain_height);
 
     int mode = static_cast<int>(config_.shader_backend);
-    const char* modes[] = {"None (Sharp)", "Built-in VGA CRT Shader", "librashader (.slangp)"};
+    const char* modes[] = {"None (Sharp)", "Built-in CRT Shader (VGA / 480p BVM)", "librashader (.slangp)"};
     if (ImGui::Combo("Post-Processing Mode", &mode, modes, 3)) {
         config_.shader_backend = static_cast<ShaderBackendMode>(mode);
         config_dirty_ = true;
@@ -1408,9 +1408,22 @@ void OverlayUI::tab_shaders() {
     }
 
     if (config_.shader_backend == ShaderBackendMode::BuiltinCrt) {
-        ImGui::SeparatorText("Built-in High-Res PC/VGA CRT Parameters");
+        ImGui::SeparatorText("Built-in CRT Parameters");
         auto& c = config_.builtin_crt;
-        const char* line_label = (c.scanline_lines == 0) ? "Auto (VGA High-Res)" : "%d lines";
+        int crt_profile = static_cast<int>(c.mode);
+        const char* crt_profiles[] = {"High-Res PC/VGA Monitor", "480p EDTV / Sony BVM"};
+        if (ImGui::Combo("CRT Profile", &crt_profile, crt_profiles, 2)) {
+            c = (crt_profile == static_cast<int>(BuiltinCrtMode::EdtvBvm480p))
+                    ? make_edtv_bvm_crt_settings()
+                    : make_vga_crt_settings();
+            config_dirty_ = true;
+        }
+        if (c.mode == BuiltinCrtMode::EdtvBvm480p) {
+            ImGui::TextDisabled("Distinct 480-line BVM Gaussian scanlines over supersampled high-res 3D.");
+        }
+        const char* auto_label =
+            (c.mode == BuiltinCrtMode::EdtvBvm480p) ? "Auto (480p BVM)" : "Auto (VGA High-Res)";
+        const char* line_label = (c.scanline_lines == 0) ? auto_label : "%d lines";
         if (ImGui::SliderInt("Scanline Density", &c.scanline_lines, 0, 1080, line_label)) {
             if (c.scanline_lines > 0 && c.scanline_lines < 240) {
                 c.scanline_lines = 240;
@@ -1424,8 +1437,10 @@ void OverlayUI::tab_shaders() {
         if (ImGui::SliderFloat("Screen Curvature", &c.curvature, 0.0f, 0.25f)) config_dirty_ = true;
         if (ImGui::SliderFloat("Vignette", &c.vignette, 0.0f, 1.0f)) config_dirty_ = true;
         if (ImGui::SliderFloat("Brightness", &c.brightness, 0.8f, 1.6f)) config_dirty_ = true;
-        if (ImGui::Button("Reset to VGA Monitor Defaults")) {
-            c = BuiltinCrtSettings{};
+        if (ImGui::Button("Reset to Profile Defaults")) {
+            c = (c.mode == BuiltinCrtMode::EdtvBvm480p)
+                    ? make_edtv_bvm_crt_settings()
+                    : make_vga_crt_settings();
             config_dirty_ = true;
         }
     }

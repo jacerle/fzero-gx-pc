@@ -7,6 +7,7 @@ layout(set = 0, binding = 0) uniform sampler2D u_tex;
 
 layout(push_constant) uniform PresentPush {
     float crt_enabled;
+    float crt_mode; // 0 = High-Res PC/VGA, 1 = 480p EDTV / Sony BVM
     float scanline_strength;
     float mask_strength;
     float curvature;
@@ -14,7 +15,7 @@ layout(push_constant) uniform PresentPush {
     float brightness;
     float halation;
     float convergence;
-    float scanline_lines; // 0 = Auto VGA high-res, else explicit line count
+    float scanline_lines; // 0 = Auto (VGA high-res or 480p BVM), else explicit line count
     float src_width;
     float src_height;
     float dst_width;
@@ -115,24 +116,44 @@ void main() {
 
     float luma = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.5);
 
-    // 3. Decoupled, Nyquist-safe, brightness-modulated VGA scanlines
+    // 3. Scanlines over full supersampled high-res 3D
     if (u.scanline_strength > 0.001) {
         float dst_h = max(u.dst_height, 240.0);
-        float lines = (u.scanline_lines > 1.0)
-                          ? u.scanline_lines
-                          : clamp(floor(dst_h / 3.0), 240.0, 720.0);
-        // Smoothly roll off scanline contrast near Nyquist to prevent moire on any window size
-        float px_per_line = dst_h / max(lines, 1.0);
-        float nyquist_fade = smoothstep(1.8, 2.75, px_per_line);
+        if (u.crt_mode > 0.5) {
+            // 480p EDTV / Sony BVM mode: distinct 480-line Gaussian electron beam
+            // laid over the full supersampled high-res image, with per-channel beam bloom.
+            float lines = (u.scanline_lines > 1.0) ? u.scanline_lines : 480.0;
+            float px_per_line = dst_h / max(lines, 1.0);
+            // Keep 480p scanlines crisp at 1080p (2.25 px/line), 1440p (3.0), and 4K (4.5),
+            // rolling off cleanly only when approaching the Nyquist floor.
+            float nyquist_fade = smoothstep(1.45, 2.15, px_per_line);
 
-        float phase = uv.y * lines * 6.2831853;
-        float wave = 0.5 - 0.5 * cos(phase); // 0 at scanline center, 1 in inter-line gap
-        // Electron beam widens on bright highlights, filling in the scanline gap
-        float beam_bloom = mix(1.0, 0.45, clamp(luma, 0.0, 1.0));
-        float depth = u.scanline_strength * 0.62 * nyquist_fade * beam_bloom;
-        float scan_gain = mix(1.0, 1.0 - depth, wave);
-        // Mild energy compensation so scanlines don't overly darken mid-tones
-        col *= scan_gain * (1.0 + depth * 0.28);
+            float d = fract(uv.y * lines) - 0.5; // 0 at scanline center, +-0.5 in dark gap
+            vec3 chan_luma = clamp(col, vec3(0.0), vec3(1.0));
+            // Tight beam in shadows for distinct BVM black gaps; widens per RGB channel on highlights.
+            float aa_widen = (2.5 - clamp(px_per_line, 1.5, 2.5)) * 0.05;
+            vec3 sigma = mix(vec3(0.23), vec3(0.42), chan_luma) + vec3(aa_widen);
+            vec3 beam = exp(-(d * d) / (2.0 * sigma * sigma));
+
+            float depth = clamp(u.scanline_strength, 0.0, 1.0) * nyquist_fade;
+            vec3 scan_gain = mix(vec3(1.0), beam, depth);
+            // Energy compensation keeps midtones punchy while preserving dark inter-line gaps.
+            col *= scan_gain * (1.0 + depth * 0.42);
+        } else {
+            // High-res PC/VGA mode: subtle, decoupled, Nyquist-safe cosine scanlines
+            float lines = (u.scanline_lines > 1.0)
+                              ? u.scanline_lines
+                              : clamp(floor(dst_h / 3.0), 240.0, 720.0);
+            float px_per_line = dst_h / max(lines, 1.0);
+            float nyquist_fade = smoothstep(1.8, 2.75, px_per_line);
+
+            float phase = uv.y * lines * 6.2831853;
+            float wave = 0.5 - 0.5 * cos(phase); // 0 at scanline center, 1 in inter-line gap
+            float beam_bloom = mix(1.0, 0.45, clamp(luma, 0.0, 1.0));
+            float depth = u.scanline_strength * 0.62 * nyquist_fade * beam_bloom;
+            float scan_gain = mix(1.0, 1.0 - depth, wave);
+            col *= scan_gain * (1.0 + depth * 0.28);
+        }
     }
 
     // 4. Resolution-aware Trinitron aperture-grille phosphor mask

@@ -15,6 +15,7 @@
 #include "fzgx_port/platform_api.h"
 #include "game/dol_rel_loader.hpp"
 #include "input/input_manager.hpp"
+#include "input/rumble_limiter.hpp"
 #include "platform/platform_services.hpp"
 #include "save/gci_card.hpp"
 #include "video/gx_state.hpp"
@@ -527,6 +528,7 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     cfg.vsync = fzgx::VsyncMode::Mailbox;
     cfg.shader_backend = fzgx::ShaderBackendMode::Librashader;
     cfg.librashader_params["CRT_GAMMA"] = 2.4f;
+    cfg.builtin_crt = fzgx::make_edtv_bvm_crt_settings();
     cfg.builtin_crt.halation = 0.35f;
     cfg.builtin_crt.convergence = 0.40f;
     cfg.builtin_crt.scanline_lines = 480;
@@ -546,9 +548,16 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     assert(loaded.vsync == fzgx::VsyncMode::Mailbox);
     assert(loaded.shader_backend == fzgx::ShaderBackendMode::Librashader);
     assert(std::fabs(loaded.librashader_params.at("CRT_GAMMA") - 2.4f) < 1e-4f);
+    assert(loaded.builtin_crt.mode == fzgx::BuiltinCrtMode::EdtvBvm480p);
     assert(std::fabs(loaded.builtin_crt.halation - 0.35f) < 1e-4f);
     assert(std::fabs(loaded.builtin_crt.convergence - 0.40f) < 1e-4f);
     assert(loaded.builtin_crt.scanline_lines == 480);
+
+    const auto vga = fzgx::make_vga_crt_settings();
+    const auto bvm = fzgx::make_edtv_bvm_crt_settings();
+    assert(vga.mode == fzgx::BuiltinCrtMode::VgaHighRes && vga.scanline_lines == 0);
+    assert(bvm.mode == fzgx::BuiltinCrtMode::EdtvBvm480p && bvm.scanline_lines == 480);
+    assert(bvm.scanline_strength > vga.scanline_strength);
     assert(loaded.fsr_enabled == true);
     assert(std::fabs(loaded.fsr_sharpness - 0.88f) < 1e-4f);
     assert(std::fabs(loaded.controllers[0].trigger_digital_threshold - 0.78f) < 1e-4f);
@@ -576,6 +585,68 @@ void test_input_calibration_math() {
     // Full pull triggers digital click
     fzgx::shape_trigger(0.90f, 0.05f, 0.85f, nt, ga, click);
     assert(ga > 220 && click);
+}
+
+void test_rumble_limiter() {
+    using fzgx::RumbleLimiter;
+
+    // Quantization boundaries
+    assert(RumbleLimiter::quantize(0.0f) == 0);
+    assert(RumbleLimiter::quantize(-1.0f) == 0);
+    assert(RumbleLimiter::quantize(1.0f) == 0xFFFFu);
+    assert(RumbleLimiter::quantize(2.0f) == 0xFFFFu);
+
+    RumbleLimiter lim;
+
+    // Repeated stops while already stopped must emit 0 driver calls.
+    for (uint64_t t = 0; t < 1000; t += 16) {
+        auto d = lim.decide(0.0f, 0.0f, 0, t);
+        assert(!d.should_send);
+    }
+
+    // First ON passes immediately; steady 60 Hz ON repeats are deduplicated.
+    auto d = lim.decide(1.0f, 1.0f, 0xFFFFu, 1000);
+    assert(d.should_send && d.low_freq == 0xFFFFu && d.high_freq == 0xFFFFu);
+    for (uint64_t t = 1016; t < 1000 + 60000; t += 16) {
+        assert(!lim.decide(1.0f, 1.0f, 0xFFFFu, t).should_send);
+    }
+    // Near expiry of the 65.5s SDL hold, refresh once so sustained rumble does not drop.
+    assert(lim.decide(1.0f, 1.0f, 0xFFFFu, 1000 + 61000).should_send);
+
+    // Stop must never be delayed, even 1 ms after an ON command.
+    d = lim.decide(0.0f, 0.0f, 0, 1000 + 61001);
+    assert(d.should_send && d.low_freq == 0 && d.high_freq == 0 && d.duration_ms == 0);
+    // Duplicate stop right after is suppressed.
+    assert(!lim.decide(0.0f, 0.0f, 0, 1000 + 61002).should_send);
+
+    // Restart immediately after a stop waits for kMinChangeIntervalMs.
+    assert(!lim.decide(1.0f, 1.0f, 0xFFFFu, 1000 + 61001 + RumbleLimiter::kMinChangeIntervalMs - 1).should_send);
+    assert(lim.decide(1.0f, 1.0f, 0xFFFFu, 1000 + 61001 + RumbleLimiter::kMinChangeIntervalMs).should_send);
+
+    // Finite duration (e.g. Test Rumble 250ms) expires cleanly so re-triggering works.
+    lim.reset();
+    assert(lim.decide(0.5f, 0.75f, 250, 2000).should_send);
+    assert(!lim.decide(0.5f, 0.75f, 250, 2100).should_send);
+    assert(lim.decide(0.5f, 0.75f, 250, 2300).should_send);
+
+    // Replay F-Zero GX RUMBLE_HALF (60 Hz alternating ON/OFF every frame) for 10 seconds.
+    lim.reset();
+    uint32_t driver_calls = 0;
+    uint32_t on_frames = 0;
+    for (uint64_t frame = 0; frame < 600; ++frame) {
+        const uint64_t t_ms = (frame * 1000) / 60;
+        const bool on = (frame & 1) == 0;
+        auto step = lim.decide(on ? 1.0f : 0.0f, on ? 1.0f : 0.0f, on ? 0xFFFFu : 0u, t_ms);
+        if (step.should_send) {
+            ++driver_calls;
+        }
+        if (lim.is_active()) {
+            ++on_frames;
+        }
+    }
+    const uint32_t calls_per_sec = driver_calls / 10;
+    assert(calls_per_sec <= 40);
+    assert(on_frames > 0);
 }
 
 void test_mwcc_shims() {
@@ -1574,6 +1645,7 @@ int main() {
     test_gci_memory_card(tmp);
     test_config_roundtrip(tmp);
     test_input_calibration_math();
+    test_rumble_limiter();
     test_mwcc_shims();
     fzgx_test_decomp_layer();
     fzgx_test_converters();

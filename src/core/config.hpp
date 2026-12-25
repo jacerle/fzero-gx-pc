@@ -33,7 +33,13 @@ enum class ShaderBackendMode {
     Librashader = 2,
 };
 
+enum class BuiltinCrtMode {
+    VgaHighRes = 0,  // High-res PC/VGA CRT monitor (subtle decoupled scanlines)
+    EdtvBvm480p = 1, // 480p EDTV / Sony BVM look (distinct 480-line Gaussian scanlines over supersampled 3D)
+};
+
 struct BuiltinCrtSettings {
+    BuiltinCrtMode mode{BuiltinCrtMode::VgaHighRes};
     float scanline_strength{0.22f};
     float mask_strength{0.22f};
     float curvature{0.04f};
@@ -41,8 +47,11 @@ struct BuiltinCrtSettings {
     float brightness{1.08f};
     float halation{0.25f};
     float convergence{0.25f};
-    int scanline_lines{0}; // 0 = Auto (VGA high-res), else 240..1080
+    int scanline_lines{0}; // 0 = Auto (VGA high-res or 480p BVM), else 240..1080
 };
+
+BuiltinCrtSettings make_vga_crt_settings();
+BuiltinCrtSettings make_edtv_bvm_crt_settings();
 
 struct ControllerPortConfig {
     bool enabled{true};
@@ -111,6 +120,8 @@ const char* to_string(AspectRatioMode mode);
 const char* to_string(HudLayoutMode mode);
 const char* to_string(VsyncMode mode);
 const char* to_string(ShaderBackendMode mode);
+const char* to_string(BuiltinCrtMode mode);
+
 
 float resolve_aspect_ratio(AspectRatioMode mode, uint32_t viewport_width, uint32_t viewport_height);
 

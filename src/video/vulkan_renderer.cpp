@@ -33,6 +33,7 @@ struct ScenePushConstants {
 
 struct PresentPushConstants {
     float crt_enabled;
+    float crt_mode;
     float scanline_strength;
     float mask_strength;
     float curvature;
@@ -1526,6 +1527,7 @@ void VulkanRenderer::render_frame(const AppConfig& config,
 
         PresentPushConstants ppc{};
         ppc.crt_enabled = (config.shader_backend == ShaderBackendMode::BuiltinCrt) ? 1.0f : 0.0f;
+        ppc.crt_mode = (config.builtin_crt.mode == BuiltinCrtMode::EdtvBvm480p) ? 1.0f : 0.0f;
         ppc.scanline_strength = config.builtin_crt.scanline_strength;
         ppc.mask_strength = config.builtin_crt.mask_strength;
         ppc.curvature = config.builtin_crt.curvature;

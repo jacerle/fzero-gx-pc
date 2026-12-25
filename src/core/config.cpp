@@ -20,6 +20,34 @@ Enum enum_from_int(int v, Enum fallback, int min_v, int max_v) {
 
 } // namespace
 
+BuiltinCrtSettings make_vga_crt_settings() {
+    BuiltinCrtSettings s{};
+    s.mode = BuiltinCrtMode::VgaHighRes;
+    s.scanline_strength = 0.22f;
+    s.mask_strength = 0.22f;
+    s.curvature = 0.04f;
+    s.vignette = 0.12f;
+    s.brightness = 1.08f;
+    s.halation = 0.25f;
+    s.convergence = 0.25f;
+    s.scanline_lines = 0;
+    return s;
+}
+
+BuiltinCrtSettings make_edtv_bvm_crt_settings() {
+    BuiltinCrtSettings s{};
+    s.mode = BuiltinCrtMode::EdtvBvm480p;
+    s.scanline_strength = 0.68f;
+    s.mask_strength = 0.30f;
+    s.curvature = 0.015f;
+    s.vignette = 0.08f;
+    s.brightness = 1.20f;
+    s.halation = 0.22f;
+    s.convergence = 0.12f;
+    s.scanline_lines = 480;
+    return s;
+}
+
 AppConfig make_default_config() {
     AppConfig cfg;
     cfg.controllers.resize(4);
@@ -93,6 +121,9 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
 
         if (j.contains("builtin_crt") && j["builtin_crt"].is_object()) {
             const auto& c = j["builtin_crt"];
+            out_config.builtin_crt.mode = enum_from_int(
+                c.value("mode", static_cast<int>(out_config.builtin_crt.mode)),
+                BuiltinCrtMode::VgaHighRes, 0, 1);
             out_config.builtin_crt.scanline_strength =
                 std::clamp(c.value("scanline_strength", out_config.builtin_crt.scanline_strength), 0.0f, 1.0f);
             out_config.builtin_crt.mask_strength =
@@ -210,6 +241,7 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
             {"librashader_feed_480p", config.librashader_feed_480p},
             {"librashader_params", config.librashader_params},
             {"builtin_crt", {
+                {"mode", static_cast<int>(config.builtin_crt.mode)},
                 {"scanline_strength", config.builtin_crt.scanline_strength},
                 {"mask_strength", config.builtin_crt.mask_strength},
                 {"curvature", config.builtin_crt.curvature},
@@ -281,6 +313,14 @@ const char* to_string(ShaderBackendMode mode) {
     case ShaderBackendMode::None: return "None (Sharp)";
     case ShaderBackendMode::BuiltinCrt: return "Built-in CRT Shader";
     case ShaderBackendMode::Librashader: return "librashader (.slangp)";
+    }
+    return "Unknown";
+}
+
+const char* to_string(BuiltinCrtMode mode) {
+    switch (mode) {
+    case BuiltinCrtMode::VgaHighRes: return "High-Res PC/VGA Monitor";
+    case BuiltinCrtMode::EdtvBvm480p: return "480p EDTV / Sony BVM";
     }
     return "Unknown";
 }

@@ -1,6 +1,7 @@
 #include "input/input_manager.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace fzgx {
@@ -96,6 +97,7 @@ void shape_trigger(float raw_val,
 SdlInputProvider::~SdlInputProvider() {
     for (auto& pad : open_pads_) {
         if (pad.handle) {
+            SDL_RumbleGamepad(pad.handle, 0, 0, 0);
             SDL_CloseGamepad(pad.handle);
         }
     }
@@ -105,10 +107,15 @@ SdlInputProvider::~SdlInputProvider() {
 void SdlInputProvider::refresh_devices() {
     for (auto& pad : open_pads_) {
         if (pad.handle) {
+            SDL_RumbleGamepad(pad.handle, 0, 0, 0);
             SDL_CloseGamepad(pad.handle);
         }
     }
     open_pads_.clear();
+    for (auto& pr : port_rumble_) {
+        pr.bound_id = 0;
+        pr.limiter.reset();
+    }
 
     if (!SDL_WasInit(SDL_INIT_GAMEPAD)) {
         return;
@@ -172,11 +179,13 @@ void SdlInputProvider::poll(const AppConfig& config, std::array<PadState, 4>& po
         const auto& pc = config.controllers[i];
 
         SDL_Gamepad* gp = nullptr;
+        SDL_JoystickID gp_id = 0;
         std::string label;
         if (pc.device_name != "Auto" && pc.device_name != "Keyboard") {
             for (const auto& candidate : open_pads_) {
                 if (candidate.name == pc.device_name) {
                     gp = candidate.handle;
+                    gp_id = candidate.id;
                     label = candidate.name;
                     break;
                 }
@@ -184,8 +193,21 @@ void SdlInputProvider::poll(const AppConfig& config, std::array<PadState, 4>& po
         }
         if (!gp && pc.device_name != "Keyboard" && i < open_pads_.size()) {
             gp = open_pads_[i].handle;
+            gp_id = open_pads_[i].id;
             label = open_pads_[i].name;
         }
+
+        auto& pr = port_rumble_[i];
+        const bool binding_changed = (pr.bound_id != gp_id);
+        const bool rumble_disabled = (pr.rumble_enabled && !pc.rumble_enabled);
+        if ((binding_changed || rumble_disabled) && pr.limiter.is_active()) {
+            if (SDL_Gamepad* prev = find_pad_by_id(pr.bound_id)) {
+                SDL_RumbleGamepad(prev, 0, 0, 0);
+            }
+            pr.limiter.reset();
+        }
+        pr.bound_id = gp_id;
+        pr.rumble_enabled = pc.rumble_enabled;
 
         if (gp) {
             ports[i].connected = true;
@@ -270,14 +292,53 @@ void SdlInputProvider::poll(const AppConfig& config, std::array<PadState, 4>& po
     }
 }
 
+SDL_Gamepad* SdlInputProvider::find_pad_by_id(SDL_JoystickID id) const {
+    if (id == 0) {
+        return nullptr;
+    }
+    for (const auto& pad : open_pads_) {
+        if (pad.id == id) {
+            return pad.handle;
+        }
+    }
+    return nullptr;
+}
+
+SDL_Gamepad* SdlInputProvider::resolve_rumble_pad(int port) const {
+    if (port < 0 || port >= 4) {
+        return nullptr;
+    }
+    if (SDL_Gamepad* bound = find_pad_by_id(port_rumble_[static_cast<size_t>(port)].bound_id)) {
+        return bound;
+    }
+    if (static_cast<size_t>(port) < open_pads_.size()) {
+        return open_pads_[static_cast<size_t>(port)].handle;
+    }
+    return nullptr;
+}
+
 void SdlInputProvider::set_rumble(int port, float low_freq, float high_freq, uint32_t duration_ms) {
-    if (port < 0 || static_cast<size_t>(port) >= open_pads_.size()) {
+    if (port < 0 || port >= 4) {
         return;
     }
-    if (open_pads_[static_cast<size_t>(port)].handle) {
-        const auto lo = static_cast<Uint16>(std::clamp(low_freq, 0.0f, 1.0f) * 65535.0f);
-        const auto hi = static_cast<Uint16>(std::clamp(high_freq, 0.0f, 1.0f) * 65535.0f);
-        SDL_RumbleGamepad(open_pads_[static_cast<size_t>(port)].handle, lo, hi, duration_ms);
+    auto& pr = port_rumble_[static_cast<size_t>(port)];
+    SDL_Gamepad* handle = resolve_rumble_pad(port);
+    if (!handle) {
+        pr.limiter.reset();
+        return;
+    }
+
+    if (!pr.rumble_enabled) {
+        low_freq = 0.0f;
+        high_freq = 0.0f;
+        duration_ms = 0;
+    }
+
+    const auto now_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const auto decision = pr.limiter.decide(low_freq, high_freq, duration_ms, now_ms);
+    if (decision.should_send) {
+        SDL_RumbleGamepad(handle, decision.low_freq, decision.high_freq, decision.duration_ms);
     }
 }
 
