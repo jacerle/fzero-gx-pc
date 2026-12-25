@@ -189,6 +189,7 @@ struct GxDrawCommand {
     std::array<int32_t, 4> tex_ids{-1, -1, -1, -1}; // >= 0x10000 => EFB copy slot
     bool has_vertex_color{true};
     bool env_map_uv1{false};
+    bool is_ortho{false};
 };
 
 struct GxEfbCopyCommand {
@@ -291,6 +292,9 @@ public:
 
     const GxFrameCommands& completed_frame() const { return completed_; }
     const GxFrameCommands& active_frame() const { return active_; }
+    void set_interpolation_alpha(float alpha);
+    float interpolation_alpha() const;
+    GxFrameCommands build_interpolated_frame(float alpha) const;
     uint64_t frames_ended() const;
     size_t last_fifo_bytes() const;
 
@@ -384,6 +388,9 @@ private:
 
     GxFrameCommands active_{};
     GxFrameCommands completed_{};
+    GxFrameCommands prev_completed_{};
+    bool has_prev_completed_{false};
+    float interp_alpha_{1.0f};
     std::unordered_map<int32_t, LiveTextureDesc> live_textures_;
 };
 

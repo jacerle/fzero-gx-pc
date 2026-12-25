@@ -23,6 +23,7 @@ struct AudioStatus {
     AdxInfo adx_info{};
     uint32_t adx_current_sample{0};
     size_t fmv_buffered_frames{0};
+    size_t game_pcm_buffered_frames{0};
 };
 
 class AudioEngine {
@@ -50,6 +51,11 @@ public:
     void push_fmv_pcm(const float* stereo_frames, size_t frame_count);
     void clear_fmv_pcm();
 
+    // Interleaved stereo s16 PCM pushed from GameCube AI DMA (typically 32 kHz or 48 kHz)
+    void push_game_pcm(const int16_t* stereo_samples, size_t frame_count,
+                       uint32_t sample_rate_hz, bool big_endian = false);
+    void clear_game_pcm();
+
     AudioStatus status() const;
 
 private:
@@ -76,6 +82,10 @@ private:
     std::string adx_label_;
 
     std::deque<float> fmv_pcm_queue_;
+    std::deque<float> game_pcm_queue_;
+    double game_resample_frac_{0.0};
+    float game_prev_l_{0.0f};
+    float game_prev_r_{0.0f};
     std::vector<float> scratch_adx_;
 };
 

@@ -1,0 +1,22 @@
+--- a/src/rel/movie_module/_prolog.c
++++ b/src/rel/movie_module/_prolog.c
+@@ -2,8 +2,11 @@
+ #include "game/movie_player_table.h"
+ #include "sofdec/mwsfd.h"
+ 
++extern void fzgx_movie_module_install_sofdec_bridge(void);
+ 
+ void _prolog(void) {
++    fzgx_movie_module_install_sofdec_bridge();
++#if 0
+     movie_mwPlyInitSfdFx_func = mwPlyInitSfdFx;
+     movie_mwPlyFinishSfdFx_func = mwPlyFinishSfdFx;
+     movie_mwPlyCreateSofdec_func = mwPlyCreateSofdec;
+@@ -66,6 +69,7 @@
+     movie_mwPlyGetInputSj_func = mwPlyGetInputSj;
+     movie_mwPlyGetSfdHn_func = mwPlyGetSfdHn;
+     movie_mwPlySetMallocFn_func = mwPlySetMallocFn;
++#endif
+ }
+ 
+ void _epilog(void) {

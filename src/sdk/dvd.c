@@ -253,3 +253,12 @@ BOOL DVDCancelAsync(DVDCommandBlock *block, DVDCBCallback callback) {
     }
     return TRUE;
 }
+
+s32 DVDCancel(DVDCommandBlock *block) {
+    if (block == NULL) {
+        return -1;
+    }
+    DVDCancelAsync(block, NULL);
+    fzgx_sdk_pump();
+    return 0;
+}

@@ -1,4 +1,5 @@
 #include "video/vulkan_renderer.hpp"
+#include "platform/platform_services.hpp"
 
 #include "embedded_shaders.hpp"
 
@@ -491,6 +492,10 @@ void VulkanRenderer::update_offscreen_dimensions(const AppConfig& config) {
     offscreen_height_ = base_h;
     diag_.internal_width = offscreen_width_;
     diag_.internal_height = offscreen_height_;
+    set_video_display_params(aspect,
+                             config.aspect_ratio != AspectRatioMode::Ratio4_3,
+                             offscreen_width_,
+                             offscreen_height_);
 }
 
 bool VulkanRenderer::create_offscreen_target(uint32_t width, uint32_t height, std::string* error_out) {

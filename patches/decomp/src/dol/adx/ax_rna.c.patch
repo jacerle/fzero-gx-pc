@@ -1,0 +1,11 @@
+--- a/src/dol/adx/ax_rna.c
++++ b/src/dol/adx/ax_rna.c
+@@ -744,7 +744,7 @@
+             RNARES_GetBuf(handle->resources[channel]);
+         handle->buffer_size = RNARES_GetBufSize(handle->resources[channel]);
+         handle->buffers[channel] = SJRBF_Create(
+-            (void *)(handle->aram_addresses[channel] * 2),
++            (void *)(uintptr_t)(handle->aram_addresses[channel] * 2),
+             handle->buffer_size * 2, 0);
+         if (handle->buffers[channel] == 0) {
+             RNAERR_CallErrFunc("E1070306:Can\x27t create SJ.\n");

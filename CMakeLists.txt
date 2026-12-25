@@ -331,6 +331,7 @@ else()
         "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${FZGX_DECOMP_SHIM}>"
         "$<$<COMPILE_LANGUAGE:C>:-fno-strict-aliasing>"
         "$<$<COMPILE_LANGUAGE:C>:-fno-common>"
+        "$<$<COMPILE_LANGUAGE:C>:-fno-math-errno>"
         "$<$<COMPILE_LANGUAGE:C>:${FZGX_DECOMP_GNU_ERROR_FLAGS}>"
     )
 
@@ -367,6 +368,7 @@ add_library(fzgx_sdk STATIC
     src/sdk/card.c
     src/sdk/ppc_state.c
     src/sdk/gx_host.c
+    src/sdk/ax_dsp_host.c
     src/sdk/audio_stubs.c
 )
 target_link_libraries(fzgx_sdk PUBLIC fzgx_decomp_env fzgx_core)
@@ -408,9 +410,32 @@ fzgx_decomp_sources(FZGX_DECOMP_DOL_SOURCES
     src/dol/gx/GXTev.c
     src/dol/gx/GXTransform.c
 )
+# Audio middleware & SDK TUs (ax without AXOut.c/DSPCode.c, axart, axfx, mix, sasnd, adx, ahx).
+file(GLOB FZGX_DECOMP_AUDIO_ABS CONFIGURE_DEPENDS
+    "${FZGX_DECOMP_DIR}/src/dol/ax/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/axart/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/axfx/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/mix/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/sasnd/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/adx/*.c"
+    "${FZGX_DECOMP_DIR}/src/dol/ahx/*.c"
+)
+list(SORT FZGX_DECOMP_AUDIO_ABS)
+set(FZGX_DECOMP_AUDIO_REL "")
+foreach(abs_path IN LISTS FZGX_DECOMP_AUDIO_ABS)
+    get_filename_component(fname "${abs_path}" NAME)
+    if(fname STREQUAL "AXOut.c" OR fname STREQUAL "DSPCode.c")
+        continue()
+    endif()
+    file(RELATIVE_PATH rel_path "${FZGX_DECOMP_DIR}" "${abs_path}")
+    list(APPEND FZGX_DECOMP_AUDIO_REL "${rel_path}")
+endforeach()
+fzgx_decomp_sources(FZGX_DECOMP_AUDIO_SOURCES ${FZGX_DECOMP_AUDIO_REL})
 add_library(fzgx_decomp STATIC
     ${FZGX_DECOMP_DOL_SOURCES}
+    ${FZGX_DECOMP_AUDIO_SOURCES}
     src/decomp_port/arc_host_order.c
+    src/decomp_port/movie_sofdec_bridge.c
     src/decomp_port/converters/tpl_gma_conv.c
     src/decomp_port/converters/course_conv.c
     src/decomp_port/converters/anim_conv.c

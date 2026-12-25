@@ -100,14 +100,28 @@ void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t s
                               uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
                               bool clear_efb);
 
+/* --- Video / Hor+ Widescreen & Frame Interpolation Queries --- */
+float fzgx_video_get_aspect_ratio(void);
+bool fzgx_video_hor_plus_enabled(void);
+uint32_t fzgx_video_get_internal_width(void);
+uint32_t fzgx_video_get_internal_height(void);
+
 /* --- Audio / FMV Middleware Boundary (SDL3 Audio + FFmpeg Sofdec .sfd) --- */
 bool fzgx_av_init(void);
 void fzgx_av_shutdown(void);
 void fzgx_av_set_volumes(float master, float music, float sfx, bool muted);
+void fzgx_audio_push_ai_dma(const int16_t* stereo_pcm, uint32_t frame_count,
+                            uint32_t sample_rate_hz, bool big_endian);
+void fzgx_audio_clear_ai_dma(void);
 bool fzgx_av_adx_play(const char* fst_path, bool loop);
 void fzgx_av_adx_stop(void);
 bool fzgx_av_sofdec_open(const char* fst_path);
 void fzgx_av_sofdec_close(void);
+void fzgx_av_sofdec_pause(bool paused);
+bool fzgx_av_sofdec_is_playing(void);
+bool fzgx_av_sofdec_is_paused(void);
+bool fzgx_av_sofdec_get_info(uint32_t* out_width, uint32_t* out_height,
+                             int32_t* out_frame_index, int32_t* out_total_frames);
 
 #ifdef __cplusplus
 }

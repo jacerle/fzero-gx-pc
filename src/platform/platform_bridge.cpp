@@ -28,6 +28,12 @@ struct PlatformServices {
 
 static PlatformServices g_services{};
 static std::function<void()> g_vi_retrace_hook;
+static std::function<bool(float)> g_vi_interp_hook;
+static SofdecBridgeHooks g_sofdec_hooks{};
+static float g_video_aspect_ratio = 4.0f / 3.0f;
+static bool g_video_hor_plus = true;
+static uint32_t g_video_internal_width = 640u;
+static uint32_t g_video_internal_height = 480u;
 
 void bind_platform_services(DiscImage* disc, InputManager* input, GciCardManager* card, AudioEngine* audio) {
     g_services.disc = disc;
@@ -36,8 +42,24 @@ void bind_platform_services(DiscImage* disc, InputManager* input, GciCardManager
     g_services.audio = audio;
 }
 
+void bind_sofdec_hooks(SofdecBridgeHooks hooks) {
+    g_sofdec_hooks = std::move(hooks);
+}
+
+void set_video_display_params(float aspect_ratio, bool hor_plus_enabled,
+                              uint32_t internal_width, uint32_t internal_height) {
+    g_video_aspect_ratio = (aspect_ratio > 0.1f) ? aspect_ratio : (4.0f / 3.0f);
+    g_video_hor_plus = hor_plus_enabled;
+    g_video_internal_width = std::max(64u, internal_width);
+    g_video_internal_height = std::max(64u, internal_height);
+}
+
 void set_vi_retrace_hook(std::function<void()> hook) {
     g_vi_retrace_hook = std::move(hook);
+}
+
+void set_vi_interp_hook(std::function<bool(float)> hook) {
+    g_vi_interp_hook = std::move(hook);
 }
 
 static GciCardManager* mounted_card(int32_t slot) {
@@ -70,7 +92,27 @@ void fzgx_vi_wait_for_retrace(void) {
     if (next_retrace <= now - kNtscField) {
         next_retrace = now + kNtscField; // first call, or fell more than a field behind: resync
     }
-    std::this_thread::sleep_until(next_retrace);
+    const auto field_start = next_retrace - kNtscField;
+    if (fzgx::g_vi_interp_hook) {
+        // Render intermediate interpolated frames while waiting for the next 59.94 Hz game tick.
+        while (true) {
+            const auto cur = clock::now();
+            if (cur >= next_retrace) {
+                break;
+            }
+            const float alpha = std::clamp(
+                std::chrono::duration<float>(cur - field_start).count() /
+                    std::chrono::duration<float>(kNtscField).count(),
+                0.0f, 1.0f);
+            if (!fzgx::g_vi_interp_hook(alpha)) {
+                break;
+            }
+        }
+    }
+    const auto after = clock::now();
+    if (after < next_retrace) {
+        std::this_thread::sleep_until(next_retrace);
+    }
     next_retrace += kNtscField;
 }
 
@@ -240,7 +282,9 @@ void fzgx_gx_reset_state(void) {
     fzgx::global_gx_state().reset_state();
 }
 void fzgx_gx_begin_frame(uint32_t width, uint32_t height, float aspect_ratio) {
-    fzgx::global_gx_state().begin_frame(width, height, aspect_ratio, true);
+    // Live game frames already receive the Hor+ aspect ratio via get_aspect_ratio() (prog_b.c)
+    // for both 3D projection and frustum culling, so disable redundant post-projection scaling.
+    fzgx::global_gx_state().begin_frame(width, height, aspect_ratio, false);
 }
 void fzgx_gx_end_frame(void) {
     fzgx::global_gx_state().end_frame();
@@ -330,6 +374,22 @@ void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t s
     fzgx::global_gx_state().request_efb_copy(cmd);
 }
 
+float fzgx_video_get_aspect_ratio(void) {
+    return fzgx::g_video_aspect_ratio;
+}
+
+bool fzgx_video_hor_plus_enabled(void) {
+    return fzgx::g_video_hor_plus;
+}
+
+uint32_t fzgx_video_get_internal_width(void) {
+    return fzgx::g_video_internal_width;
+}
+
+uint32_t fzgx_video_get_internal_height(void) {
+    return fzgx::g_video_internal_height;
+}
+
 bool fzgx_av_init(void) {
     return fzgx::g_services.audio != nullptr;
 }
@@ -337,12 +397,26 @@ bool fzgx_av_init(void) {
 void fzgx_av_shutdown(void) {
     if (fzgx::g_services.audio) {
         fzgx::g_services.audio->stop_adx();
+        fzgx::g_services.audio->clear_game_pcm();
     }
 }
 
 void fzgx_av_set_volumes(float master, float music, float sfx, bool muted) {
     if (fzgx::g_services.audio) {
         fzgx::g_services.audio->set_volumes(master, music, sfx, muted);
+    }
+}
+
+void fzgx_audio_push_ai_dma(const int16_t* stereo_pcm, uint32_t frame_count,
+                            uint32_t sample_rate_hz, bool big_endian) {
+    if (fzgx::g_services.audio && stereo_pcm && frame_count > 0) {
+        fzgx::g_services.audio->push_game_pcm(stereo_pcm, frame_count, sample_rate_hz, big_endian);
+    }
+}
+
+void fzgx_audio_clear_ai_dma(void) {
+    if (fzgx::g_services.audio) {
+        fzgx::g_services.audio->clear_game_pcm();
     }
 }
 
@@ -363,7 +437,39 @@ void fzgx_av_adx_stop(void) {
     }
 }
 
-bool fzgx_av_sofdec_open(const char*) { return false; }
-void fzgx_av_sofdec_close(void) {}
+bool fzgx_av_sofdec_open(const char* fst_path) {
+    if (fzgx::g_sofdec_hooks.open && fst_path) {
+        return fzgx::g_sofdec_hooks.open(fst_path);
+    }
+    return false;
+}
+
+void fzgx_av_sofdec_close(void) {
+    if (fzgx::g_sofdec_hooks.close) {
+        fzgx::g_sofdec_hooks.close();
+    }
+}
+
+void fzgx_av_sofdec_pause(bool paused) {
+    if (fzgx::g_sofdec_hooks.pause) {
+        fzgx::g_sofdec_hooks.pause(paused);
+    }
+}
+
+bool fzgx_av_sofdec_is_playing(void) {
+    return fzgx::g_sofdec_hooks.is_playing ? fzgx::g_sofdec_hooks.is_playing() : false;
+}
+
+bool fzgx_av_sofdec_is_paused(void) {
+    return fzgx::g_sofdec_hooks.is_paused ? fzgx::g_sofdec_hooks.is_paused() : false;
+}
+
+bool fzgx_av_sofdec_get_info(uint32_t* out_width, uint32_t* out_height,
+                             int32_t* out_frame_index, int32_t* out_total_frames) {
+    if (fzgx::g_sofdec_hooks.get_info) {
+        return fzgx::g_sofdec_hooks.get_info(out_width, out_height, out_frame_index, out_total_frames);
+    }
+    return false;
+}
 
 } // extern "C"

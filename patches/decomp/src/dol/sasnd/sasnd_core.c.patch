@@ -1,14 +1,25 @@
 --- a/src/dol/sasnd/sasnd_core.c
 +++ b/src/dol/sasnd/sasnd_core.c
-@@ -12,6 +12,7 @@
+@@ -12,6 +12,8 @@
  #include "msl/stdio.h"
  #include "dolphin/os/OSAlloc.h"
  #include "dolphin/types.h"
 +#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: PACK sound bank converter */
++#include <stdlib.h>
  #include "dolphin/hw_regs.h"
  #include "sdk_addresses.h"
  #include "dolphin/dvd.h"
-@@ -1140,6 +1141,7 @@
+@@ -91,7 +93,8 @@
+         if (aram_base == 0) return -4;
+         sndState->aramBase = aram_base;
+         sndState->silenceAddr = sndState->aramBase;
+-        sndState->bankRam = bankRam;
++        /* fzgx-pc: u32 bankRam truncates 64-bit pointers; allocate a host-safe bankRam buffer. */
++        sndState->bankRam = (uintptr_t)calloc(1u, bankRamSize);
+     } else {
+         sndState->aramBase = ARAlloc(waveRamSize);
+         sndState->silenceAddr = sndState->aramBase;
+@@ -1140,6 +1143,7 @@
          return -1;
      }
      if (sndState->bankState[bankIndex].loadedId == 0xFFFFFFFF) {

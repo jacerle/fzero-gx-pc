@@ -1,0 +1,43 @@
+--- a/src/dol/ax/AXVPB.c
++++ b/src/dol/ax/AXVPB.c
+@@ -510,24 +510,24 @@
+         if (i == 0x3F) {
+             pvpb->pb.nextHi = pvpb->pb.nextLo = ppb->nextHi = ppb->nextLo = 0;
+         } else {
+-            pvpb->pb.nextHi = (u16)(  (u32)((char*)ppb + sizeof(AXPB)) >> 16 );
+-            pvpb->pb.nextLo = (u16)(  (u32)((char*)ppb + sizeof(AXPB)) );
+-            ppb->nextHi = (u16)(  (u32)((char*)ppb + sizeof(AXPB)) >> 16 );
+-            ppb->nextLo = (u16)(  (u32)((char*)ppb + sizeof(AXPB)) );
++            pvpb->pb.nextHi = (u16)((uintptr_t)((char*)ppb + sizeof(AXPB)) >> 16);
++            pvpb->pb.nextLo = (u16)((uintptr_t)((char*)ppb + sizeof(AXPB)));
++            ppb->nextHi = (u16)((uintptr_t)((char*)ppb + sizeof(AXPB)) >> 16);
++            ppb->nextLo = (u16)((uintptr_t)((char*)ppb + sizeof(AXPB)));
+         }
+ 
+-        pvpb->pb.currHi = (u16)(((u32)ppb) >> 16);
+-        pvpb->pb.currLo = (u16)((u32)ppb);
+-        ppb->currHi = (u16)(((u32)ppb) >> 16);
+-        ppb->currLo = (u16)((u32)ppb);
+-        pvpb->pb.itd.bufferHi = (u16)(((u32)ppbi) >> 16);
+-        pvpb->pb.itd.bufferLo = (u16)((u32)ppbi);
+-        ppb->itd.bufferHi = (u16)(((u32)ppbi) >> 16);
+-        ppb->itd.bufferLo = (u16)((u32)ppbi);
+-        pvpb->pb.update.dataHi = (u16)(((u32)ppbu) >> 16);
+-        pvpb->pb.update.dataLo = (u16)((u32)ppbu);
+-        ppb->update.dataHi = (u16)(((u32)ppbu) >> 16);
+-        ppb->update.dataLo = (u16)((u32)ppbu);
++        pvpb->pb.currHi = (u16)(((uintptr_t)ppb) >> 16);
++        pvpb->pb.currLo = (u16)((uintptr_t)ppb);
++        ppb->currHi = (u16)(((uintptr_t)ppb) >> 16);
++        ppb->currLo = (u16)((uintptr_t)ppb);
++        pvpb->pb.itd.bufferHi = (u16)(((uintptr_t)ppbi) >> 16);
++        pvpb->pb.itd.bufferLo = (u16)((uintptr_t)ppbi);
++        ppb->itd.bufferHi = (u16)(((uintptr_t)ppbi) >> 16);
++        ppb->itd.bufferLo = (u16)((uintptr_t)ppbi);
++        pvpb->pb.update.dataHi = (u16)(((uintptr_t)ppbu) >> 16);
++        pvpb->pb.update.dataLo = (u16)((uintptr_t)ppbu);
++        ppb->update.dataHi = (u16)(((uintptr_t)ppbu) >> 16);
++        ppb->update.dataLo = (u16)((uintptr_t)ppbu);
+ 
+         pvpb->priority = 1;
+         __AXPushFreeStack(pvpb);

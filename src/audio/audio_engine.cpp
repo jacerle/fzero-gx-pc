@@ -115,6 +115,71 @@ void AudioEngine::clear_fmv_pcm() {
     fmv_pcm_queue_.clear();
 }
 
+void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_count,
+                                uint32_t sample_rate_hz, bool big_endian) {
+    if (!stereo_samples || frame_count == 0) {
+        return;
+    }
+    const uint32_t in_rate = (sample_rate_hz == 48000u) ? 48000u : 32000u;
+    const double step = static_cast<double>(in_rate) / static_cast<double>(kOutputSampleRate);
+
+    auto read_sample = [&](size_t idx) -> float {
+        uint16_t raw = static_cast<uint16_t>(stereo_samples[idx]);
+        if (big_endian) {
+            raw = static_cast<uint16_t>((raw >> 8) | (raw << 8));
+        }
+        return static_cast<float>(static_cast<int16_t>(raw)) / 32768.0f;
+    };
+
+    std::lock_guard lock(mutex_);
+    // Cap buffered game AI DMA audio to ~250 ms (12000 stereo frames = 24000 floats)
+    constexpr size_t kMaxGameFloats = (kOutputSampleRate / 4) * 2;
+    if (game_pcm_queue_.size() > kMaxGameFloats) {
+        const size_t drop = game_pcm_queue_.size() - (kMaxGameFloats / 2);
+        game_pcm_queue_.erase(game_pcm_queue_.begin(),
+                              game_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(drop & ~size_t{1}));
+    }
+
+    if (in_rate == kOutputSampleRate) {
+        for (size_t i = 0; i < frame_count; ++i) {
+            const float l = read_sample(i * 2);
+            const float r = read_sample(i * 2 + 1);
+            game_pcm_queue_.push_back(l);
+            game_pcm_queue_.push_back(r);
+        }
+        game_prev_l_ = read_sample((frame_count - 1) * 2);
+        game_prev_r_ = read_sample((frame_count - 1) * 2 + 1);
+        game_resample_frac_ = 0.0;
+        return;
+    }
+
+    // Linear interpolation from in_rate (32 kHz) to kOutputSampleRate (48 kHz)
+    double pos = game_resample_frac_;
+    while (pos < static_cast<double>(frame_count) - 1e-9) {
+        const ptrdiff_t i0 = static_cast<ptrdiff_t>(pos) - 1;
+        const size_t i1 = static_cast<size_t>(pos);
+        const float frac = static_cast<float>(pos - static_cast<double>(i1));
+        const float l0 = (i0 < 0) ? game_prev_l_ : read_sample(static_cast<size_t>(i0) * 2);
+        const float r0 = (i0 < 0) ? game_prev_r_ : read_sample(static_cast<size_t>(i0) * 2 + 1);
+        const float l1 = read_sample(i1 * 2);
+        const float r1 = read_sample(i1 * 2 + 1);
+        game_pcm_queue_.push_back(l0 + (l1 - l0) * frac);
+        game_pcm_queue_.push_back(r0 + (r1 - r0) * frac);
+        pos += step;
+    }
+    game_resample_frac_ = std::max(0.0, pos - static_cast<double>(frame_count));
+    game_prev_l_ = read_sample((frame_count - 1) * 2);
+    game_prev_r_ = read_sample((frame_count - 1) * 2 + 1);
+}
+
+void AudioEngine::clear_game_pcm() {
+    std::lock_guard lock(mutex_);
+    game_pcm_queue_.clear();
+    game_resample_frac_ = 0.0;
+    game_prev_l_ = 0.0f;
+    game_prev_r_ = 0.0f;
+}
+
 AudioStatus AudioEngine::status() const {
     std::lock_guard lock(mutex_);
     AudioStatus s{};
@@ -127,6 +192,7 @@ AudioStatus AudioEngine::status() const {
     s.adx_info = adx_.info();
     s.adx_current_sample = adx_.current_sample();
     s.fmv_buffered_frames = fmv_pcm_queue_.size() / 2;
+    s.game_pcm_buffered_frames = game_pcm_queue_.size() / 2;
     return s;
 }
 
@@ -160,8 +226,18 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
     const bool is_muted = muted_.load();
     const float master = master_vol_.load();
     const float music_gain = is_muted ? 0.0f : (master * music_vol_.load());
+    const float game_gain = is_muted ? 0.0f : (master * std::max(music_vol_.load(), sfx_vol_.load()));
 
     std::lock_guard lock(mutex_);
+
+    if (!game_pcm_queue_.empty()) {
+        const size_t avail_frames = game_pcm_queue_.size() / 2;
+        const size_t take_frames = std::min(avail_frames, frame_count);
+        for (size_t i = 0; i < take_frames * 2; ++i) {
+            out_stereo[i] += game_pcm_queue_.front() * game_gain;
+            game_pcm_queue_.pop_front();
+        }
+    }
 
     if (adx_playing_ && !adx_paused_) {
         scratch_adx_.resize(frame_count * 2);

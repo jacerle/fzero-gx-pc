@@ -45,6 +45,15 @@ void fzgx_ar_reset(void) {
     s_arq_chunk_size = 4096u;
 }
 
+const u8 *fzgx_ar_get_base(void) {
+    ensure_aram_allocated();
+    return s_aram;
+}
+
+u32 fzgx_ar_get_size(void) {
+    return FZGX_ARAM_SIZE;
+}
+
 static void ar_dma_complete_deferred(void *ctx, s32 arg0, s32 arg1) {
     (void)ctx;
     (void)arg0;

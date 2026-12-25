@@ -106,9 +106,16 @@ void crash_signal_handler(int sig, siginfo_t* info, void* /*ucontext*/) {
 }
 
 void install_crash_handler() {
+    static char alt_stack_mem[65536];
+    stack_t ss{};
+    ss.ss_sp = alt_stack_mem;
+    ss.ss_size = sizeof(alt_stack_mem);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, nullptr);
+
     struct sigaction sa{};
     sa.sa_sigaction = crash_signal_handler;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, nullptr);
     sigaction(SIGABRT, &sa, nullptr);
@@ -457,6 +464,7 @@ private:
 // VIWaitForRetrace runs one host frame. Quitting mid-game ends the process from the hook,
 // since retail game code has no way back to the idle loop.
 void run_game_boot(HostLoop& host,
+                   const fzgx::AppConfig& config,
                    fzgx::VulkanRenderer& renderer,
                    fzgx::OverlayUI& overlay,
                    const std::function<void()>& shutdown_app) {
@@ -464,13 +472,27 @@ void run_game_boot(HostLoop& host,
     overlay.set_boot_status({});
     renderer.gx_backend().set_external_live_active(true);
     fzgx::set_vi_retrace_hook([&host, &shutdown_app] {
+        fzgx::global_gx_state().set_interpolation_alpha(1.0f);
         if (!host.run_frame(false)) {
             shutdown_app();
             std::exit(0);
         }
     });
+    fzgx::set_vi_interp_hook([&host, &config, &shutdown_app](float alpha) -> bool {
+        if (!config.frame_interpolation || (config.target_fps > 0 && config.target_fps <= 60)) {
+            return false;
+        }
+        fzgx::global_gx_state().set_interpolation_alpha(alpha);
+        if (!host.run_frame(true)) {
+            shutdown_app();
+            std::exit(0);
+        }
+        return true;
+    });
     const FzgxBootResult result = fzgx_boot_main(fzgx_main_module_entry);
+    fzgx::set_vi_interp_hook({});
     fzgx::set_vi_retrace_hook({});
+    fzgx::global_gx_state().set_interpolation_alpha(1.0f);
     renderer.gx_backend().set_external_live_active(false);
     overlay.set_game_running(false);
 
@@ -569,6 +591,47 @@ int main(int argc, char* argv[]) {
     DiscImage disc;
     SofdecPlayer sofdec;
     bind_platform_services(&disc, &input, &card, &audio);
+    bind_sofdec_hooks(SofdecBridgeHooks{
+        .open = [&disc, &sofdec, &audio](const char* fst_path) -> bool {
+            if (!fst_path || !disc.is_mounted()) {
+                return false;
+            }
+            std::string path(fst_path);
+            if (!path.empty() && path[0] != '/') {
+                path.insert(path.begin(), '/');
+            }
+            std::vector<uint8_t> bytes;
+            if (!disc.read_file(path, bytes)) {
+                return false;
+            }
+            audio.clear_fmv_pcm();
+            std::string fmv_err;
+            return sofdec.open_from_memory(std::move(bytes), path, &fmv_err);
+        },
+        .close = [&sofdec, &audio]() {
+            sofdec.close();
+            audio.clear_fmv_pcm();
+        },
+        .pause = [&sofdec](bool paused) {
+            sofdec.set_paused(paused);
+        },
+        .is_playing = [&sofdec]() -> bool {
+            return sofdec.is_playing();
+        },
+        .is_paused = [&sofdec]() -> bool {
+            return sofdec.is_paused();
+        },
+        .get_info = [&sofdec](uint32_t* w, uint32_t* h, int32_t* cur_frame, int32_t* total_frames) -> bool {
+            if (w) *w = sofdec.width() > 0 ? sofdec.width() : 640u;
+            if (h) *h = sofdec.height() > 0 ? sofdec.height() : 448u;
+            if (cur_frame) *cur_frame = static_cast<int32_t>(sofdec.current_time_sec() * 29.97);
+            if (total_frames) {
+                const int32_t dur_frames = static_cast<int32_t>(sofdec.duration_sec() * 29.97);
+                *total_frames = dur_frames > 0 ? dur_frames : 300;
+            }
+            return sofdec.is_playing();
+        },
+    });
 
     VulkanRenderer renderer;
     if (!renderer.initialize(window, config, &err)) {
@@ -593,7 +656,7 @@ int main(int argc, char* argv[]) {
 
     while (host.run_frame(true)) {
         if (overlay.consume_boot_request() || std::exchange(boot_on_start, false)) {
-            run_game_boot(host, renderer, overlay, shutdown_app);
+            run_game_boot(host, config, renderer, overlay, shutdown_app);
         }
     }
 

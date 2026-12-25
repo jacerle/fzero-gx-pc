@@ -1,0 +1,19 @@
+--- a/src/rel/main_rel/prog_b.c
++++ b/src/rel/main_rel/prog_b.c
+@@ -16,7 +16,16 @@
+ 
+ Driver **driver_list; /* one driver per character (driver.c) */
+ 
++extern float fzgx_video_get_aspect_ratio(void);
++extern _Bool fzgx_video_hor_plus_enabled(void);
++
+ f32 get_aspect_ratio(void) {
++    if (fzgx_video_hor_plus_enabled()) {
++        f32 aspect = fzgx_video_get_aspect_ratio();
++        if (aspect > 0.1f) {
++            return aspect;
++        }
++    }
+     if (screen_is_wide()) {
+         return 1.7777778f;
+     }

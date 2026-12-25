@@ -214,6 +214,244 @@ void fzgx_ltt_to_host_order(void *ltt_buf) {
 #define FZGX_TBLD_MAGIC 0x54424C44u /* 'TBLD' */
 #define FZGX_PCMD_MAGIC 0x50434D44u /* 'PCMD' */
 
+static void swap_snd_note(u8 *note, const u8 *bank_end) {
+    if (note + 0x30u > bank_end) {
+        return;
+    }
+    swap_u16_at(note, 0x02u); /* sample */
+    swap_u16_at(note, 0x0Cu); /* attackRate */
+    swap_u16_at(note, 0x0Eu); /* decayRate */
+    swap_u16_at(note, 0x10u); /* sustainLevel */
+    swap_u16_at(note, 0x12u); /* releaseRate */
+    swap_u32_at(note, 0x20u); /* pitchLfoRate */
+    swap_u32_at(note, 0x24u); /* volLfoRate */
+    swap_u16_at(note, 0x28u); /* pitchModDepth */
+    swap_u16_at(note, 0x2Au); /* volModDepth */
+}
+
+static void swap_snd_program(u8 *prog, const u8 *bank_end) {
+    u32 l;
+    if (prog + 16u > bank_end) {
+        return;
+    }
+    /* ((u16*)prog)[4..7] are 4 layer offsets relative to prog */
+    for (l = 0u; l < 4u; l++) {
+        u16 loff;
+        swap_u16_at(prog, 8u + l * 2u);
+        memcpy(&loff, prog + 8u + l * 2u, 2u);
+        if (loff != 0u && prog + loff + 0x24u <= bank_end) {
+            u8 *layer = prog + loff;
+            u16 ncount;
+            u32 n;
+            swap_u16_at(layer, 0x00u); /* SndLayer.count */
+            memcpy(&ncount, layer, 2u);
+            for (n = 0u; n <= (u32)ncount; n++) {
+                size_t noff_pos = 0x22u + (size_t)n * 2u;
+                u16 noff;
+                if (layer + noff_pos + 2u > bank_end) {
+                    break;
+                }
+                swap_u16_at(layer, noff_pos);
+                memcpy(&noff, layer + noff_pos, 2u);
+                if (noff != 0u && layer + noff + 0x30u <= bank_end) {
+                    swap_snd_note(layer + noff, bank_end);
+                }
+            }
+        }
+    }
+}
+
+static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
+    const u8 *bank_end = bank + bank_size;
+    u32 list_off, prog_off, level_off, seq_off, common_off, track_off, fx_off, wave_off;
+    size_t i;
+
+    if (bank_size < 0x40u) {
+        return;
+    }
+
+    for (i = 0u; i < 7u; i++) {
+        swap_u32_at(bank, 0x18u + i * 4u);
+    }
+    swap_u32_at(bank, 0x38u); /* waveOffset */
+    swap_u16_at(bank, 0x3Cu); /* list[0] */
+    swap_u16_at(bank, 0x3Eu); /* list[1] */
+
+    memcpy(&list_off,   bank + 0x18u, 4u);
+    memcpy(&prog_off,   bank + 0x1Cu, 4u);
+    memcpy(&level_off,  bank + 0x20u, 4u);
+    memcpy(&seq_off,    bank + 0x24u, 4u);
+    memcpy(&common_off, bank + 0x28u, 4u);
+    memcpy(&track_off,  bank + 0x2Cu, 4u);
+    memcpy(&fx_off,     bank + 0x30u, 4u);
+    memcpy(&wave_off,   bank + 0x38u, 4u);
+    (void)list_off;
+    (void)level_off;
+
+    /* 1. FX table (fxOffset): u32 count, u32 offsets[count + 1], each record is up to 10 u32 words */
+    if (fx_off != 0u && fx_off + 4u <= bank_size) {
+        u8 *fx = bank + fx_off;
+        u32 count;
+        swap_u32_at(fx, 0u);
+        memcpy(&count, fx, 4u);
+        if (count < 256u) {
+            for (i = 0u; i <= (size_t)count; i++) {
+                u32 rec_off;
+                if (fx + (i + 1u) * 4u + 4u > bank_end) {
+                    break;
+                }
+                swap_u32_at(fx, (i + 1u) * 4u);
+                memcpy(&rec_off, fx + (i + 1u) * 4u, 4u);
+                if (rec_off != 0u && fx + rec_off + 4u <= bank_end) {
+                    u8 *rec = fx + rec_off;
+                    u32 w;
+                    for (w = 0u; w < 10u; w++) {
+                        if (rec + (size_t)w * 4u + 4u > bank_end) {
+                            break;
+                        }
+                        swap_u32_at(rec, (size_t)w * 4u);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. Sequence table (seqOffset): u8 count, then (count + 1) u32 entries (cmd_hi16 | rec_off16) */
+    if (seq_off != 0u && seq_off + 4u <= bank_size) {
+        u8 *seq = bank + seq_off;
+        u32 count = seq[0];
+        for (i = 0u; i <= (size_t)count; i++) {
+            u32 entry;
+            u32 rec_off;
+            if (seq + 4u + i * 4u + 4u > bank_end) {
+                break;
+            }
+            swap_u32_at(seq, 4u + i * 4u);
+            memcpy(&entry, seq + 4u + i * 4u, 4u);
+            rec_off = entry & 0xFFFFu;
+            if (rec_off != 0u && seq + rec_off + 4u <= bank_end) {
+                u8 *rec = seq + rec_off;
+                u32 sub_count = rec[0];
+                u32 s;
+                for (s = 0u; s <= sub_count; s++) {
+                    if (rec + 4u + (size_t)s * 4u + 4u > bank_end) {
+                        break;
+                    }
+                    swap_u32_at(rec, 4u + (size_t)s * 4u);
+                }
+            }
+        }
+    }
+
+    /* 3. Track table (trackOffset): u32 count, u32 offsets[count + 1], each record has SndRegions */
+    if (track_off != 0u && track_off + 4u <= bank_size) {
+        u8 *trk = bank + track_off;
+        u32 count;
+        swap_u32_at(trk, 0u);
+        memcpy(&count, trk, 4u);
+        if (count < 256u) {
+            for (i = 0u; i <= (size_t)count; i++) {
+                u32 rec_off;
+                if (trk + (i + 1u) * 4u + 4u > bank_end) {
+                    break;
+                }
+                swap_u32_at(trk, (i + 1u) * 4u);
+                memcpy(&rec_off, trk + (i + 1u) * 4u, 4u);
+                if (rec_off != 0u && trk + rec_off + 8u <= bank_end) {
+                    u8 *rec = trk + rec_off;
+                    u32 last_reg = rec[0];
+                    u8 *reg = rec + 8u;
+                    u32 r;
+                    for (r = 0u; r <= last_reg && reg + 0x18u <= bank_end; r++) {
+                        u32 reg_size = reg[0];
+                        u32 z;
+                        swap_u16_at(reg, 2u); /* SndRegion.sample */
+                        for (z = 0u; z < 6u; z++) {
+                            u32 zcnt = reg[0x0Cu + z * 2u];
+                            u32 zoff = reg[0x0Cu + z * 2u + 1u];
+                            u32 k;
+                            for (k = 0u; k < zcnt; k++) {
+                                if (reg + zoff + k * 4u + 4u <= bank_end) {
+                                    swap_u16_at(reg, zoff + k * 4u + 2u); /* SndZone.slope */
+                                }
+                            }
+                        }
+                        if (reg_size < 0x18u) {
+                            break;
+                        }
+                        reg += reg_size;
+                    }
+                }
+            }
+        }
+    }
+
+    /* 4. Wave table (waveOffset): u32 count, followed by SndWave[count] (0x44 bytes each) */
+    if (wave_off != 0u && wave_off + 4u <= bank_size) {
+        u8 *wav = bank + wave_off;
+        u32 count;
+        swap_u32_at(wav, 0u);
+        memcpy(&count, wav, 4u);
+        if (count < 4096u) {
+            for (i = 0u; i < (size_t)count; i++) {
+                u8 *w = wav + 4u + i * 0x44u;
+                u32 c;
+                if (w + 0x44u > bank_end) {
+                    break;
+                }
+                swap_u32_at(w, 0x00u); /* offset */
+                swap_u32_at(w, 0x04u); /* loop_start */
+                swap_u32_at(w, 0x08u); /* loop_end */
+                for (c = 0u; c < 23u; c++) {
+                    /* coef[16], gain, ps, yn1, yn2, loop_ps, loop_yn1, loop_yn2 */
+                    swap_u16_at(w, 0x0Cu + (size_t)c * 2u);
+                }
+                swap_u16_at(w, 0x3Cu); /* rate */
+                swap_u32_at(w, 0x40u); /* offset2 */
+            }
+        }
+    }
+
+    /* 5. Common program (commonOffset) and 2-level program table (programOffset) */
+    if (common_off != 0u && common_off + 16u <= bank_size) {
+        swap_snd_program(bank + common_off, bank_end);
+    }
+    if (prog_off != 0u && prog_off + 4u <= bank_size) {
+        u8 *plist = bank + prog_off;
+        u16 part_count;
+        swap_u16_at(plist, 0u);
+        memcpy(&part_count, plist, 2u);
+        if (part_count < 256u) {
+            for (i = 0u; i <= (size_t)part_count; i++) {
+                u16 part_off;
+                if (plist + (i + 1u) * 2u + 2u > bank_end) {
+                    break;
+                }
+                swap_u16_at(plist, (i + 1u) * 2u);
+                memcpy(&part_off, plist + (i + 1u) * 2u, 2u);
+                if (part_off != 0u && plist + part_off + 4u <= bank_end) {
+                    u8 *part = plist + part_off;
+                    u16 prog_count;
+                    u32 p;
+                    swap_u16_at(part, 0u);
+                    memcpy(&prog_count, part, 2u);
+                    for (p = 0u; p <= (u32)prog_count; p++) {
+                        u16 po;
+                        if (part + ((size_t)p + 1u) * 2u + 2u > bank_end) {
+                            break;
+                        }
+                        swap_u16_at(part, ((size_t)p + 1u) * 2u);
+                        memcpy(&po, part + ((size_t)p + 1u) * 2u, 2u);
+                        if (po != 0u && part + po + 16u <= bank_end) {
+                            swap_snd_program(part + po, bank_end);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 void fzgx_snd_pack_to_host_order(void *pack_buf, size_t size) {
     u8 *b = (u8 *)pack_buf;
     u32 raw_magic;
@@ -252,16 +490,9 @@ void fzgx_snd_pack_to_host_order(void *pack_buf, size_t size) {
 
     memcpy(&bank_data_size, b + 0xACu, 4u);
 
-    /* SndBank header begins at +0xC0 (off = 0xA0 + 0x20 in SndLoadBank).
-     * Bank offset table at +0x18..+0x3B inside SndBank: 7 u32 offsets, 4 pad, waveOffset, u16 list[2]. */
-    if (bank_data_size >= 0x40u && (size == 0u || 0xC0u + 0x40u <= size)) {
-        size_t bank = 0xC0u;
-        for (i = 0u; i < 7u; i++) {
-            swap_u32_at(b, bank + 0x18u + i * 4u);
-        }
-        swap_u32_at(b, bank + 0x38u); /* waveOffset */
-        swap_u16_at(b, bank + 0x3Cu); /* list[0] */
-        swap_u16_at(b, bank + 0x3Eu); /* list[1] */
+    /* SndBank begins at +0xC0 (off = 0xA0 + 0x20 in SndLoadBank). */
+    if (bank_data_size >= 0x40u && (size == 0u || 0xC0u + bank_data_size <= size)) {
+        swap_snd_bank_sections(b + 0xC0u, bank_data_size);
     }
 
     /* Optional PCMD SndFileChunk immediately after bank data */

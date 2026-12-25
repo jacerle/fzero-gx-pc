@@ -3,6 +3,7 @@
 #include "assets/gx_texture.hpp"
 #include "assets/u8_arc.hpp"
 #include "audio/adx_decoder.hpp"
+#include "audio/audio_engine.hpp"
 #include "boot/boot.h"
 #include "core/config.hpp"
 #include "disc/disc_image.hpp"
@@ -1085,6 +1086,125 @@ void test_gma_multilayer_tev_generation() {
     assert(tev.stages[1].tex_coord == 1);
 }
 
+extern "C" {
+void fzgx_ax_mix_frame(int16_t* out_stereo_160);
+void fzgx_movie_module_install_sofdec_bridge(void);
+float get_aspect_ratio(void);
+}
+
+void test_phase6_audio_fmv_horplus_interpolation() {
+    // 1. AudioEngine 32 kHz -> 48 kHz AI DMA resampler
+    fzgx::AudioEngine audio;
+    fzgx::bind_platform_services(nullptr, nullptr, nullptr, &audio);
+    std::array<int16_t, 160 * 2> pcm32{};
+    for (size_t i = 0; i < 160; ++i) {
+        pcm32[i * 2 + 0] = static_cast<int16_t>(16384);
+        pcm32[i * 2 + 1] = static_cast<int16_t>(-16384);
+    }
+    fzgx_audio_clear_ai_dma();
+    fzgx_audio_push_ai_dma(pcm32.data(), 160u, 32000u, false);
+    {
+        const auto st = audio.status();
+        // 160 frames at 32 kHz -> 240 frames at 48 kHz
+        assert(st.game_pcm_buffered_frames == 240u);
+    }
+    fzgx_audio_clear_ai_dma();
+    assert(audio.status().game_pcm_buffered_frames == 0u);
+
+    // 2. Software AX DSP mixer produces silent output when no voices are active
+    std::array<int16_t, 160 * 2> ax_out{};
+    ax_out.fill(1234);
+    fzgx_ax_mix_frame(ax_out.data());
+    for (int16_t s : ax_out) {
+        assert(s == 0);
+    }
+
+    // 3. Sofdec FMV bridge hooks round-trip
+    bool opened = false;
+    bool paused = false;
+    std::string opened_path;
+    fzgx::bind_sofdec_hooks(fzgx::SofdecBridgeHooks{
+        .open = [&](const char* path) {
+            opened = true;
+            opened_path = path ? path : "";
+            return true;
+        },
+        .close = [&]() { opened = false; },
+        .pause = [&](bool p) { paused = p; },
+        .is_playing = [&]() { return opened; },
+        .is_paused = [&]() { return paused; },
+        .get_info = [&](uint32_t* w, uint32_t* h, int32_t* cur, int32_t* total) {
+            if (w) *w = 640u;
+            if (h) *h = 448u;
+            if (cur) *cur = 42;
+            if (total) *total = 600;
+            return opened;
+        },
+    });
+    fzgx_movie_module_install_sofdec_bridge();
+    assert(fzgx_av_sofdec_open("/movie/opening.sfd"));
+    assert(opened && opened_path == "/movie/opening.sfd");
+    assert(fzgx_av_sofdec_is_playing());
+    fzgx_av_sofdec_pause(true);
+    assert(fzgx_av_sofdec_is_paused());
+    uint32_t mw = 0, mh = 0;
+    int32_t mcur = 0, mtotal = 0;
+    assert(fzgx_av_sofdec_get_info(&mw, &mh, &mcur, &mtotal));
+    assert(mw == 640u && mh == 448u && mcur == 42 && mtotal == 600);
+    fzgx_av_sofdec_close();
+    assert(!fzgx_av_sofdec_is_playing());
+    fzgx::bind_sofdec_hooks({});
+
+    // 4. Hor+ widescreen aspect ratio propagation into main_rel's get_aspect_ratio()
+    fzgx::set_video_display_params(21.0f / 9.0f, true, 2560u, 1080u);
+    assert(std::fabs(fzgx_video_get_aspect_ratio() - (21.0f / 9.0f)) < 1e-4f);
+    assert(fzgx_video_hor_plus_enabled());
+    assert(fzgx_video_get_internal_width() == 2560u && fzgx_video_get_internal_height() == 1080u);
+    assert(std::fabs(::get_aspect_ratio() - (21.0f / 9.0f)) < 1e-4f);
+    fzgx::set_video_display_params(4.0f / 3.0f, false, 640u, 480u);
+    assert(std::fabs(::get_aspect_ratio() - (4.0f / 3.0f)) < 1e-4f);
+
+    // 5. >60 FPS render-frame interpolation (3D interpolated, 2D ortho preserved)
+    fzgx::GxStateProcessor gx;
+    const auto p = fzgx::gx_make_perspective_mtx(55.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    const auto o = fzgx::gx_make_ortho_mtx(0.0f, 480.0f, 0.0f, 640.0f, 0.0f, 1.0f);
+
+    auto submit_test_frame = [&](float x_3d, float x_2d) {
+        gx.begin_frame(1280, 720, 16.0f / 9.0f, false);
+        // 3D draw (item 0)
+        gx.set_projection(p.data(), false);
+        float mv3d[12] = {1, 0, 0, x_3d, 0, 1, 0, 0, 0, 0, 1, -10.0f};
+        gx.load_pos_mtx(0, mv3d);
+        gx.set_current_mtx(0);
+        gx.begin_primitive(0x90u, true, false);
+        gx.push_vertex({{0, 0, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.push_vertex({{1, 0, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.push_vertex({{0, 1, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.end_primitive();
+        // 2D ortho draw (item 1)
+        gx.set_projection(o.data(), true);
+        float mv2d[12] = {1, 0, 0, x_2d, 0, 1, 0, 0, 0, 0, 1, 0};
+        gx.load_pos_mtx(0, mv2d);
+        gx.begin_primitive(0x90u, true, false);
+        gx.push_vertex({{0, 0, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.push_vertex({{10, 0, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.push_vertex({{0, 10, 0}, {}, {1, 1, 1, 1}, {}, {}});
+        gx.end_primitive();
+        gx.end_frame();
+    };
+
+    submit_test_frame(10.0f, 100.0f);
+    submit_test_frame(20.0f, 200.0f);
+    const auto mid = gx.build_interpolated_frame(0.5f);
+    assert(mid.items.size() == 2);
+    // 3D modelview translation X should be halfway between 10 and 20 -> 15
+    assert(std::fabs(mid.items[0].draw.modelview[12] - 15.0f) < 1e-4f);
+    // 2D ortho modelview translation X should stay at current frame (200), not smeared
+    assert(std::fabs(mid.items[1].draw.modelview[12] - 200.0f) < 1e-4f);
+
+    fzgx::bind_platform_services(nullptr, nullptr, nullptr, nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1111,6 +1231,7 @@ int main() {
     test_gx_tev_evaluator_and_fifo();
     test_gx_host_and_state_decoding();
     test_gma_multilayer_tev_generation();
+    test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);
     test_native_sdk_card(tmp);
     test_native_boot(tmp);

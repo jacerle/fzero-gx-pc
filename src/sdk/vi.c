@@ -47,6 +47,7 @@ void VIWaitForRetrace(void) {
     if (s_pre_cb != NULL) {
         s_pre_cb(s_retrace_count);
     }
+    fzgx_ai_step_video_frame();
     fzgx_sdk_pump();
     if (s_post_cb != NULL) {
         s_post_cb(s_retrace_count);

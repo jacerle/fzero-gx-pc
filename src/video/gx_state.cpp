@@ -447,6 +447,8 @@ void GxStateProcessor::reset_state() {
     in_primitive_ = false;
     prim_verts_.clear();
     fifo_staging_.clear();
+    has_prev_completed_ = false;
+    interp_alpha_ = 1.0f;
 }
 
 void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target_aspect, bool enable_hor_plus) {
@@ -463,6 +465,8 @@ void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target
     in_primitive_ = false;
     prim_verts_.clear();
     fifo_staging_.clear();
+    has_prev_completed_ = false;
+    interp_alpha_ = 1.0f;
 }
 
 void GxStateProcessor::end_frame() {
@@ -472,8 +476,59 @@ void GxStateProcessor::end_frame() {
         in_primitive_ = false;
         prim_verts_.clear();
     }
+    if (frames_ended_ > 0) {
+        prev_completed_ = completed_;
+        has_prev_completed_ = true;
+    }
     completed_ = active_;
     ++frames_ended_;
+}
+
+void GxStateProcessor::set_interpolation_alpha(float alpha) {
+    std::lock_guard lock(mu_);
+    interp_alpha_ = std::clamp(alpha, 0.0f, 1.0f);
+}
+
+float GxStateProcessor::interpolation_alpha() const {
+    std::lock_guard lock(mu_);
+    return interp_alpha_;
+}
+
+GxFrameCommands GxStateProcessor::build_interpolated_frame(float alpha) const {
+    std::lock_guard lock(mu_);
+    const float t = std::clamp(alpha, 0.0f, 1.0f);
+    if (!has_prev_completed_ || t >= 0.999f || completed_.items.empty()) {
+        return completed_;
+    }
+
+    GxFrameCommands out = completed_;
+    const size_t n = std::min(out.items.size(), prev_completed_.items.size());
+    for (size_t i = 0; i < n; ++i) {
+        auto& cur = out.items[i];
+        const auto& prev = prev_completed_.items[i];
+        if (cur.type != GxCommandItem::Type::Draw || prev.type != GxCommandItem::Type::Draw) {
+            continue;
+        }
+        if (cur.draw.is_ortho || prev.draw.is_ortho) {
+            continue;
+        }
+        if (cur.draw.index_count != prev.draw.index_count || cur.draw.tex_ids != prev.draw.tex_ids) {
+            continue;
+        }
+        // Guard against camera cuts / teleports (column-major translation is elements 12, 13, 14).
+        const float dx = std::abs(cur.draw.modelview[12] - prev.draw.modelview[12]);
+        const float dy = std::abs(cur.draw.modelview[13] - prev.draw.modelview[13]);
+        const float dz = std::abs(cur.draw.modelview[14] - prev.draw.modelview[14]);
+        if (dx + dy + dz > 500.0f) {
+            continue;
+        }
+        for (size_t k = 0; k < 16; ++k) {
+            cur.draw.mvp[k] = prev.draw.mvp[k] + (cur.draw.mvp[k] - prev.draw.mvp[k]) * t;
+            cur.draw.modelview[k] = prev.draw.modelview[k] + (cur.draw.modelview[k] - prev.draw.modelview[k]) * t;
+            cur.draw.normal_mat[k] = prev.draw.normal_mat[k] + (cur.draw.normal_mat[k] - prev.draw.normal_mat[k]) * t;
+        }
+    }
+    return out;
 }
 
 void GxStateProcessor::set_projection(const float row_major_4x4[16], bool is_ortho) {
@@ -638,6 +693,7 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     d.tex_ids = bound_tex_;
     d.has_vertex_color = has_vtx_color;
     d.env_map_uv1 = env_map_uv1;
+    d.is_ortho = is_ortho_;
 
     active_.max_tev_stages = std::max(active_.max_tev_stages, tev_.num_stages);
     active_.items.push_back(std::move(item));

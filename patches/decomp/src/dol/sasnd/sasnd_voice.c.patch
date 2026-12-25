@@ -1,0 +1,15 @@
+--- a/src/dol/sasnd/sasnd_voice.c
++++ b/src/dol/sasnd/sasnd_voice.c
+@@ -690,7 +690,11 @@
+     if (sndState->voice[index].type != SND_VOICE_FREE) {
+         sndState->voice[index].playState = SND_PLAY_RELEASING;
+         if (sndState->voice[index].type == SND_VOICE_TRACK) {
+-            sndState->voice[index].step = -960 / sndState->voice[index].releaseCountOrStage;
++            u32 rc = sndState->voice[index].releaseCountOrStage;
++            if (rc == 0) {
++                rc = 1;
++            }
++            sndState->voice[index].step = -960 / rc;
+             if (sndState->voice[index].step == 0) {
+                 sndState->voice[index].step = -1;
+             }

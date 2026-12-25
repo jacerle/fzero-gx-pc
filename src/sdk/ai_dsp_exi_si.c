@@ -1,6 +1,7 @@
 /* Native Dolphin AI, DSP, EXI, SI, and LG (Logitech steering wheel) implementations. */
 
 #include "sdk/sdk_internal.h"
+#include "fzgx_port/platform_api.h"
 
 #include <dol/ai.h>
 #include <dol/lg.h>
@@ -23,6 +24,59 @@ static u32 s_ai_dsp_sample_rate = 1u; /* AI_SAMPLERATE_32KHZ */
 static u32 s_ai_stream_play_state;
 static u8 s_ai_stream_vol_left;
 static u8 s_ai_stream_vol_right;
+static u32 s_ai_frame_accum;
+static u32 s_ai_frame_frac;
+
+void fzgx_ai_reset(void) {
+    __AIS_Callback = NULL;
+    __AID_Callback = NULL;
+    s_ai_dma_addr = 0;
+    s_ai_dma_length = 0;
+    s_ai_dma_enabled = FALSE;
+    s_ai_dsp_sample_rate = 1u;
+    s_ai_stream_play_state = 0;
+    s_ai_stream_vol_left = 0;
+    s_ai_stream_vol_right = 0;
+    s_ai_frame_accum = 0;
+    s_ai_frame_frac = 0;
+    fzgx_audio_clear_ai_dma();
+}
+
+void fzgx_ai_step_video_frame(void) {
+    u32 sample_rate_hz;
+    u32 samples_per_field_num;
+    u32 max_chunks = 8u;
+
+    if (!s_ai_dma_enabled) {
+        return;
+    }
+
+    /* 32000 Hz / 59.94006 Hz = 533.8666... frames/field; 48000 Hz / 59.94006 Hz = 800.8 frames/field */
+    sample_rate_hz = (s_ai_dsp_sample_rate == 0u) ? 48000u : 32000u;
+    samples_per_field_num = (sample_rate_hz == 48000u) ? 8008u : 5339u; /* tenths of a sample */
+
+    s_ai_frame_frac += samples_per_field_num;
+    s_ai_frame_accum += s_ai_frame_frac / 10u;
+    s_ai_frame_frac %= 10u;
+
+    while (s_ai_dma_enabled && max_chunks-- > 0u) {
+        u32 dma_frames = s_ai_dma_length / 4u; /* 16-bit stereo = 4 bytes per frame */
+        if (dma_frames == 0u) {
+            break;
+        }
+        if (s_ai_frame_accum < dma_frames) {
+            break;
+        }
+        s_ai_frame_accum -= dma_frames;
+        if (s_ai_dma_addr != 0) {
+            /* AX software mixer writes host-endian s16 stereo samples into __AXOutBuffer. */
+            fzgx_audio_push_ai_dma((const int16_t *)s_ai_dma_addr, dma_frames, sample_rate_hz, false);
+        }
+        if (__AID_Callback != NULL) {
+            __AID_Callback();
+        }
+    }
+}
 
 void AIInit(u8 *stack) {
     (void)stack;
@@ -33,6 +87,8 @@ void AIInit(u8 *stack) {
     s_ai_stream_play_state = 0;
     s_ai_stream_vol_left = 0;
     s_ai_stream_vol_right = 0;
+    s_ai_frame_accum = 0;
+    s_ai_frame_frac = 0;
 }
 
 AIDCallback AIRegisterDMACallback(AIDCallback callback) {

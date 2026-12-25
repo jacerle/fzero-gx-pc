@@ -63,6 +63,15 @@ f64 cos_double(f64 value) {
     return cos(value);
 }
 
+/* MSL float/double limit globals referenced by include/msl/float_limits.h. */
+float __float_nan[] = { __builtin_nanf("") };
+float __float_huge[] = { __builtin_inff() };
+double __double_min[] = { 2.2250738585072014e-308 };
+double __double_max[] = { 1.7976931348623157e+308 };
+double __double_huge[] = { __builtin_inf() };
+double __extended_min[] = { 2.2250738585072014e-308 };
+double __extended_max[] = { 1.7976931348623157e+308 };
+
 /* MSL ctype lookup tables referenced by decomp TUs via include/msl/ctype.h. */
 unsigned char __ctype_map[256] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x02, 0x02, 0x02, 0x00, 0x00,

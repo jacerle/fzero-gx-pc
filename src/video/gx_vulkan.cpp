@@ -1776,9 +1776,17 @@ void GxVulkanBackend::record_frame_to_offscreen(VkCommandBuffer cmd,
         if (live_demo_active_) {
             populate_live_demo_frame(width, height, aspect_ratio, elapsed_seconds, pad1);
         }
-        record_live_frame_commands(
-            cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,
-            width, height, global_gx_state().completed_frame());
+        const float interp_alpha = global_gx_state().interpolation_alpha();
+        if (external_live_active_ && interp_alpha < 0.999f) {
+            const GxFrameCommands interp_frame = global_gx_state().build_interpolated_frame(interp_alpha);
+            record_live_frame_commands(
+                cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,
+                width, height, interp_frame);
+        } else {
+            record_live_frame_commands(
+                cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,
+                width, height, global_gx_state().completed_frame());
+        }
     } else {
         record_gma_frame_commands(
             cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,

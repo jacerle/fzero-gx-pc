@@ -1238,7 +1238,9 @@ void GXCopyDisp(void *dest, GXBool clear) {
 
     if (!s_dl_active) {
         fzgx_gx_end_frame();
-        fzgx_gx_begin_frame(640u, 480u, 4.0f / 3.0f);
+        fzgx_gx_begin_frame(fzgx_video_get_internal_width(),
+                            fzgx_video_get_internal_height(),
+                            fzgx_video_get_aspect_ratio());
     }
 }
 

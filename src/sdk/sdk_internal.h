@@ -29,8 +29,14 @@ BOOL fzgx_sdk_interrupts_enabled(void);
 /* Sets the flag and returns the previous value; re-enabling pumps pending completions. */
 BOOL fzgx_sdk_set_interrupts_enabled(BOOL enabled);
 
-/* Resets host ARAM / ARQ state (for tests and cold boots). */
+/* Resets host ARAM / ARQ state (for tests and cold boots) and exposes host ARAM buffer. */
 void fzgx_ar_reset(void);
+const u8 *fzgx_ar_get_base(void);
+u32 fzgx_ar_get_size(void);
+
+/* AI DMA per-video-frame pump (src/sdk/ai_dsp_exi_si.c). */
+void fzgx_ai_step_video_frame(void);
+void fzgx_ai_reset(void);
 
 /* Resets host GX bridge state and resolves 64-bit texture handles (src/sdk/gx_host.c). */
 void fzgx_gx_host_reset(void);
