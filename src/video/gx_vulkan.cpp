@@ -213,18 +213,49 @@ VkCompareOp to_vk_compare(GxCompare cmp) {
     }
 }
 
+bool blend_uses_src_alpha(const GxBlendState& b) {
+    if (!b.blend_enable || b.subtract) {
+        return false;
+    }
+    return b.src_factor == 4u || b.src_factor == 5u ||
+           b.dst_factor == 4u || b.dst_factor == 5u;
+}
+
+VkBlendFactor to_vk_blend_factor(uint8_t gx_factor, bool is_src) {
+    switch (gx_factor & 7u) {
+    case 0u: return VK_BLEND_FACTOR_ZERO;
+    case 1u: return VK_BLEND_FACTOR_ONE;
+    case 2u: return is_src ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_SRC_COLOR;
+    case 3u: return is_src ? VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR : VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case 4u: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case 5u: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case 6u: return VK_BLEND_FACTOR_DST_ALPHA;
+    case 7u: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    default: return VK_BLEND_FACTOR_ONE;
+    }
+}
+
 uint32_t make_pipeline_key(GxCullMode cull,
-                           GxBlendMode blend,
+                           const GxBlendState& blend,
                            bool depth_test,
                            bool depth_write,
                            GxCompare depth_func,
                            bool wireframe) {
+    const uint32_t dst_alpha_mode = blend.dst_alpha_enable
+                                        ? (blend_uses_src_alpha(blend) ? 2u : 1u)
+                                        : 0u;
     return (static_cast<uint32_t>(cull) & 0x3u) |
-           ((static_cast<uint32_t>(blend) & 0x3u) << 2) |
-           ((depth_test ? 1u : 0u) << 4) |
-           ((depth_write ? 1u : 0u) << 5) |
-           ((static_cast<uint32_t>(depth_func) & 0x7u) << 6) |
-           ((wireframe ? 1u : 0u) << 9);
+           ((depth_test ? 1u : 0u) << 2) |
+           ((depth_write ? 1u : 0u) << 3) |
+           ((static_cast<uint32_t>(depth_func) & 0x7u) << 4) |
+           ((wireframe ? 1u : 0u) << 7) |
+           ((blend.blend_enable ? 1u : 0u) << 8) |
+           ((blend.subtract ? 1u : 0u) << 9) |
+           ((static_cast<uint32_t>(blend.src_factor) & 0x7u) << 10) |
+           ((static_cast<uint32_t>(blend.dst_factor) & 0x7u) << 13) |
+           ((blend.color_update ? 1u : 0u) << 16) |
+           ((blend.alpha_update ? 1u : 0u) << 17) |
+           ((dst_alpha_mode & 0x3u) << 18);
 }
 
 uint32_t make_sampler_key(GxWrapMode ws, GxWrapMode wt, bool nearest) {
@@ -469,11 +500,11 @@ bool GxVulkanBackend::upload_rgba_texture(uint32_t width,
     return true;
 }
 
-bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height) {
+bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt) {
     width = std::clamp(width, 16u, 2048u);
     height = std::clamp(height, 16u, 2048u);
     auto& tex = efb_textures_[efb_id];
-    if (tex.valid && tex.width == width && tex.height == height) {
+    if (tex.valid && tex.width == width && tex.height == height && tex.copy_fmt == copy_fmt) {
         return true;
     }
     vkDeviceWaitIdle(device_);
@@ -518,6 +549,24 @@ bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32
     ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
     ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    switch (copy_fmt & 0xFu) {
+    case 0u: // GX_TF_I4
+    case 1u: // GX_TF_I8
+        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G,
+                           VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G};
+        break;
+    case 2u: // GX_TF_IA4
+    case 3u: // GX_TF_IA8
+        ivci.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_G,
+                           VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_A};
+        break;
+    case 4u: // GX_TF_RGB565
+        ivci.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,
+                           VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_ONE};
+        break;
+    default:
+        break;
+    }
     if (vkCreateImageView(device_, &ivci, nullptr, &tex.view) != VK_SUCCESS) {
         destroy_texture(tex);
         return false;
@@ -525,6 +574,7 @@ bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32
 
     tex.width = width;
     tex.height = height;
+    tex.copy_fmt = copy_fmt;
     tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.valid = true;
     return true;
@@ -572,7 +622,7 @@ VkSampler GxVulkanBackend::get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode w
 }
 
 VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
-                                                   GxBlendMode blend,
+                                                   const GxBlendState& blend,
                                                    bool depth_test,
                                                    bool depth_write,
                                                    GxCompare depth_func,
@@ -636,39 +686,57 @@ VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
 
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = depth_test ? VK_TRUE : VK_FALSE;
-    ds.depthWriteEnable = (depth_write && (blend == GxBlendMode::Opaque || blend == GxBlendMode::Cutout))
-                              ? VK_TRUE
-                              : VK_FALSE;
+    ds.depthWriteEnable = depth_write ? VK_TRUE : VK_FALSE;
     ds.depthCompareOp = to_vk_compare(depth_func);
 
     VkPipelineColorBlendAttachmentState cba{};
-    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    if (blend == GxBlendMode::AlphaBlend) {
+    if (blend.color_update) {
+        cba.colorWriteMask |= VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    }
+    if (blend.alpha_update) {
+        cba.colorWriteMask |= VK_COLOR_COMPONENT_A_BIT;
+    }
+    if (blend.blend_enable) {
         cba.blendEnable = VK_TRUE;
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        cba.colorBlendOp = VK_BLEND_OP_ADD;
-        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        cba.alphaBlendOp = VK_BLEND_OP_ADD;
-    } else if (blend == GxBlendMode::Additive) {
-        cba.blendEnable = VK_TRUE;
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.colorBlendOp = VK_BLEND_OP_ADD;
-        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+        if (blend.subtract) {
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.colorBlendOp = VK_BLEND_OP_REVERSE_SUBTRACT;
+            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.alphaBlendOp = VK_BLEND_OP_REVERSE_SUBTRACT;
+        } else {
+            cba.srcColorBlendFactor = to_vk_blend_factor(blend.src_factor, true);
+            cba.dstColorBlendFactor = to_vk_blend_factor(blend.dst_factor, false);
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+            cba.srcAlphaBlendFactor = cba.srcColorBlendFactor;
+            cba.dstAlphaBlendFactor = cba.dstColorBlendFactor;
+            cba.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
+        if (blend.dst_alpha_enable) {
+            if (blend_uses_src_alpha(blend)) {
+                cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
+                cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cba.alphaBlendOp = VK_BLEND_OP_ADD;
+            } else {
+                cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                cba.alphaBlendOp = VK_BLEND_OP_ADD;
+            }
+        }
     }
 
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
 
-    VkDynamicState dyn_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState dyn_states[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+    };
     VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dyn.dynamicStateCount = 2;
+    dyn.dynamicStateCount = 3;
     dyn.pDynamicStates = dyn_states;
 
     VkPipelineRenderingCreateInfo prci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -1450,6 +1518,9 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
     pass_open = true;
 
     VkSampler default_smp = get_or_create_sampler(GxWrapMode::Repeat, GxWrapMode::Repeat, false);
+    VkSampler clamp_smp = get_or_create_sampler(GxWrapMode::Clamp, GxWrapMode::Clamp, false);
+    const float efb_scale_x = static_cast<float>(width) / static_cast<float>(std::max(1u, frame.efb_width));
+    const float efb_scale_y = static_cast<float>(height) / static_cast<float>(std::max(1u, frame.efb_height));
     uint32_t draw_idx = 0;
 
     for (const auto& item : frame.items) {
@@ -1459,7 +1530,24 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                 pass_open = false;
             }
             const auto& ec = item.efb_copy;
-            if (ensure_efb_texture(ec.target_efb_id, ec.dst_w, ec.dst_h)) {
+            const int32_t sx0 = ec.src_in_efb_coords
+                                    ? static_cast<int32_t>(std::lround(static_cast<float>(ec.src_x) * efb_scale_x))
+                                    : static_cast<int32_t>(ec.src_x);
+            const int32_t sy0 = ec.src_in_efb_coords
+                                    ? static_cast<int32_t>(std::lround(static_cast<float>(ec.src_y) * efb_scale_y))
+                                    : static_cast<int32_t>(ec.src_y);
+            const int32_t sx1 = ec.src_in_efb_coords
+                                    ? static_cast<int32_t>(std::lround(static_cast<float>(ec.src_x + ec.src_w) * efb_scale_x))
+                                    : static_cast<int32_t>(ec.src_x + ec.src_w);
+            const int32_t sy1 = ec.src_in_efb_coords
+                                    ? static_cast<int32_t>(std::lround(static_cast<float>(ec.src_y + ec.src_h) * efb_scale_y))
+                                    : static_cast<int32_t>(ec.src_y + ec.src_h);
+            const int32_t cx0 = std::clamp(sx0, 0, static_cast<int32_t>(width));
+            const int32_t cy0 = std::clamp(sy0, 0, static_cast<int32_t>(height));
+            const int32_t cx1 = std::clamp(sx1, cx0 + 1, static_cast<int32_t>(width));
+            const int32_t cy1 = std::clamp(sy1, cy0 + 1, static_cast<int32_t>(height));
+
+            if (ensure_efb_texture(ec.target_efb_id, ec.dst_w, ec.dst_h, ec.copy_fmt)) {
                 auto& dst_tex = efb_textures_[ec.target_efb_id];
                 cmd_image_barrier(cmd, offscreen_image, VK_IMAGE_ASPECT_COLOR_BIT,
                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1472,11 +1560,8 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
 
                 VkImageBlit blit{};
                 blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                blit.srcOffsets[0] = {static_cast<int32_t>(ec.src_x), static_cast<int32_t>(ec.src_y), 0};
-                blit.srcOffsets[1] = {
-                    static_cast<int32_t>(std::min(width, ec.src_x + ec.src_w)),
-                    static_cast<int32_t>(std::min(height, ec.src_y + ec.src_h)),
-                    1};
+                blit.srcOffsets[0] = {cx0, cy0, 0};
+                blit.srcOffsets[1] = {cx1, cy1, 1};
                 blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 blit.dstOffsets[0] = {0, 0, 0};
                 blit.dstOffsets[1] = {static_cast<int32_t>(dst_tex.width), static_cast<int32_t>(dst_tex.height), 1};
@@ -1495,8 +1580,24 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
                                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             }
-            begin_pass(ec.clear_efb, ec.clear_efb, ec.clear_rgba);
+            const bool is_full_clear = ec.clear_efb && cx0 == 0 && cy0 == 0 &&
+                                       cx1 >= static_cast<int32_t>(width) &&
+                                       cy1 >= static_cast<int32_t>(height);
+            begin_pass(is_full_clear, is_full_clear, ec.clear_rgba);
             pass_open = true;
+            if (ec.clear_efb && !is_full_clear && cx1 > cx0 && cy1 > cy0) {
+                VkClearAttachment atts[2]{};
+                atts[0].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                atts[0].colorAttachment = 0;
+                atts[0].clearValue.color = {{ec.clear_rgba[0], ec.clear_rgba[1], ec.clear_rgba[2], ec.clear_rgba[3]}};
+                atts[1].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                atts[1].clearValue.depthStencil = {1.0f, 0};
+                VkClearRect rect{};
+                rect.rect = {{cx0, cy0}, {static_cast<uint32_t>(cx1 - cx0), static_cast<uint32_t>(cy1 - cy0)}};
+                rect.baseArrayLayer = 0;
+                rect.layerCount = 1;
+                vkCmdClearAttachments(cmd, 2, atts, 1, &rect);
+            }
             continue;
         }
 
@@ -1505,7 +1606,7 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         }
         const auto& d = item.draw;
         const GxCullMode cull = viewer_.backface_culling_enabled ? d.cull : GxCullMode::None;
-        VkPipeline pipe = get_or_create_pipeline(cull, d.blend, d.depth_test, d.depth_write, d.depth_func, viewer_.wireframe);
+        VkPipeline pipe = get_or_create_pipeline(cull, d.blend_state, d.depth_test, d.depth_write, d.depth_func, viewer_.wireframe);
         if (pipe == VK_NULL_HANDLE) continue;
 
         const uint32_t cam_off = static_cast<uint32_t>(draw_idx * cam_stride_);
@@ -1521,7 +1622,10 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             cam.draw_flags[0] = d.has_vertex_color ? 1u : 0u;
             cam.draw_flags[1] = d.env_map_uv1 ? 1u : 0u;
             cam.draw_flags[2] = static_cast<uint32_t>(viewer_.shading_mode);
-            cam.draw_flags[3] = 0u;
+            const bool override_alpha = d.blend_state.dst_alpha_enable && !blend_uses_src_alpha(d.blend_state);
+            cam.draw_flags[3] = override_alpha
+                                    ? (2u | (static_cast<uint32_t>(d.blend_state.dst_alpha) << 8))
+                                    : 0u;
             std::memcpy(static_cast<uint8_t*>(cam_ubos_[fi].mapped) + cam_off, &cam, sizeof(cam));
         }
         if (tev_ubos_[fi].mapped) {
@@ -1581,7 +1685,10 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                 };
                 VkDescriptorImageInfo imgs[4]{};
                 for (uint32_t t = 0; t < 4; ++t) {
-                    imgs[t] = {default_smp, resolve_view(d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                    VkSampler smp = (d.tex_ids[t] >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase))
+                                        ? clamp_smp
+                                        : default_smp;
+                    imgs[t] = {smp, resolve_view(d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 }
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 w.dstSet = mat_set;
@@ -1595,6 +1702,41 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         }
 
         if (mat_set != VK_NULL_HANDLE) {
+            VkViewport vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+            if (d.has_viewport && d.viewport[2] > 0.0f && d.viewport[3] > 0.0f) {
+                vp.x = d.viewport[0] * efb_scale_x;
+                vp.y = d.viewport[1] * efb_scale_y;
+                vp.width = d.viewport[2] * efb_scale_x;
+                vp.height = d.viewport[3] * efb_scale_y;
+                vp.minDepth = std::clamp(d.viewport[4], 0.0f, 1.0f);
+                vp.maxDepth = std::clamp(d.viewport[5], 0.0f, 1.0f);
+            }
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+
+            VkRect2D sc{{0, 0}, {width, height}};
+            if (d.has_scissor && d.scissor[2] > 0u && d.scissor[3] > 0u) {
+                const int32_t sx = std::clamp(
+                    static_cast<int32_t>(std::lround(static_cast<float>(d.scissor[0]) * efb_scale_x)),
+                    0, static_cast<int32_t>(width));
+                const int32_t sy = std::clamp(
+                    static_cast<int32_t>(std::lround(static_cast<float>(d.scissor[1]) * efb_scale_y)),
+                    0, static_cast<int32_t>(height));
+                const int32_t ex = std::clamp(
+                    static_cast<int32_t>(std::lround(static_cast<float>(d.scissor[0] + d.scissor[2]) * efb_scale_x)),
+                    sx, static_cast<int32_t>(width));
+                const int32_t ey = std::clamp(
+                    static_cast<int32_t>(std::lround(static_cast<float>(d.scissor[1] + d.scissor[3]) * efb_scale_y)),
+                    sy, static_cast<int32_t>(height));
+                sc.offset = {sx, sy};
+                sc.extent = {static_cast<uint32_t>(ex - sx), static_cast<uint32_t>(ey - sy)};
+            }
+            vkCmdSetScissor(cmd, 0, 1, &sc);
+
+            if (d.blend_state.dst_alpha_enable) {
+                const float bc[4] = {0.0f, 0.0f, 0.0f, static_cast<float>(d.blend_state.dst_alpha) / 255.0f};
+                vkCmdSetBlendConstants(cmd, bc);
+            }
+
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             const uint32_t dyn_offs[2] = {cam_off, tev_off};
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
@@ -1688,7 +1830,7 @@ void GxVulkanBackend::record_gma_frame_commands(VkCommandBuffer cmd,
                                             ? GxCullMode::None
                                             : GxCullMode::Back;
                 VkPipeline pipe = get_or_create_pipeline(
-                    cull, sm.blend_mode, true, true, GxCompare::LEqual, viewer_.wireframe);
+                    cull, gx_blend_state_from_mode(sm.blend_mode), true, !sm.is_transparent, GxCompare::LEqual, viewer_.wireframe);
                 if (pipe == VK_NULL_HANDLE) continue;
 
                 const uint32_t cam_off = static_cast<uint32_t>(draw_idx * cam_stride_);

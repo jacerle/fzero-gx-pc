@@ -141,6 +141,7 @@ static u32 s_copy_clear_argb = 0xFF000000u;
 static u32 s_copy_clear_z = 0x00FFFFFFu;
 static u16 s_tex_copy_dst_w;
 static u16 s_tex_copy_dst_h;
+static u32 s_tex_copy_dst_fmt = 6u; /* GX_TF_RGBA8 */
 static u8 s_poke_alpha_read;
 
 static const u8 s_tex_mode0_ids[8] = {0x80, 0x81, 0x82, 0x83, 0xA0, 0xA1, 0xA2, 0xA3};
@@ -1028,6 +1029,10 @@ void GXSetDispCopySrc(u16 left, u16 top, u16 wd, u16 ht) {
     SET_REG_FIELD(gx->cpDispSize, 10, 0, wd > 0 ? wd - 1u : 0u);
     SET_REG_FIELD(gx->cpDispSize, 10, 10, ht > 0 ? ht - 1u : 0u);
     SET_REG_FIELD(gx->cpDispSize, 8, 24, 0x4A);
+
+    if (!s_dl_active && wd > 0u && ht > 0u) {
+        fzgx_gx_set_efb_size(wd, ht);
+    }
 }
 
 void GXSetTexCopySrc(u16 left, u16 top, u16 wd, u16 ht) {
@@ -1059,6 +1064,7 @@ void GXSetTexCopyDst(u16 wd, u16 ht, GXTexFmt fmt, GXBool mipmap) {
 
     s_tex_copy_dst_w = wd;
     s_tex_copy_dst_h = ht;
+    s_tex_copy_dst_fmt = (u32)fmt;
 
     gx->cpTexZ = 0;
     peTexFmt = (u32)fmt & 0xFu;
@@ -1284,7 +1290,7 @@ void GXCopyTex(void *dest, GXBool clear) {
         fzgx_gx_flush_fifo();
         fzgx_gx_request_efb_copy(FZGX_EFB_TEX_ID_BASE + handle_id,
                                  src_x, src_y, src_w, src_h,
-                                 dst_w, dst_h, clear != 0);
+                                 dst_w, dst_h, clear != 0, s_tex_copy_dst_fmt);
     }
 }
 

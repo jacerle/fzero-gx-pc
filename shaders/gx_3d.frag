@@ -121,7 +121,7 @@ bool eval_compare(float a, float ref_v, uint cmp) {
 }
 
 void main() {
-    if (u_cam.draw_flags.w != 0u) {
+    if ((u_cam.draw_flags.w & 1u) != 0u) {
         vec4 t0 = texture(u_tex[0], v_uv0);
         vec2 cb = floor(v_uv0 * 16.0);
         float chk = mod(cb.x + cb.y, 2.0) * 0.14 + 0.14;
@@ -251,6 +251,10 @@ void main() {
             fog_f = exp2(-8.0 * u * u);
         }
         color.rgb = mix(color.rgb, u_tev.fog_color.rgb, clamp(fog_f, 0.0, 1.0));
+    }
+
+    if ((u_cam.draw_flags.w & 2u) != 0u) {
+        color.a = float((u_cam.draw_flags.w >> 8) & 0xFFu) / 255.0;
     }
 
     out_color = color;

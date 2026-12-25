@@ -1017,7 +1017,10 @@ void test_gx_host_and_state_decoding() {
         assert(frame.items[0].efb_copy.src_x == 16 && frame.items[0].efb_copy.src_y == 24);
         assert(frame.items[0].efb_copy.src_w == 320 && frame.items[0].efb_copy.src_h == 240);
         assert(frame.items[0].efb_copy.dst_w == 160 && frame.items[0].efb_copy.dst_h == 120);
+        assert(frame.items[0].efb_copy.copy_fmt == 6u); // GX_TF_RGBA8
+        assert(frame.items[0].efb_copy.src_in_efb_coords);
         assert(frame.items[0].efb_copy.clear_efb);
+        assert(frame.efb_width == 640u && frame.efb_height == 480u);
         const auto st = fzgx::global_gx_state().decoded_state();
         assert(st.bound_tex[1] >= static_cast<int32_t>(fzgx::GxStateProcessor::kEfbTexIdBase));
     }
@@ -1068,6 +1071,78 @@ void test_gx_host_and_state_decoding() {
         assert(std::fabs(st.tev.fog_color[0] - (0x11 / 255.0f)) < 1e-3f);
         assert(st.copy_clear_z == 0x00123456u);
         assert(std::fabs(st.copy_clear_rgba[0] - (0x05 / 255.0f)) < 1e-3f);
+    }
+
+    // 2b. Shadowmap-style EFB clear (alpha=0), I4 copy_fmt, per-draw viewport/scissor,
+    //     GX_BL_INVDSTALPHA/GX_BL_DSTALPHA blend factors, BP 0x42 DstAlpha, and XF COLOR0CNTRL GX_SRC_REG
+    {
+        fzgx::GxStateProcessor gx;
+        gx.set_efb_size(640, 448);
+        gx.begin_frame(853, 480, 16.0f / 9.0f, true);
+        std::vector<uint8_t> fifo;
+        auto push_bp = [&](uint32_t val) {
+            fifo.push_back(0x61u);
+            fifo.push_back(static_cast<uint8_t>((val >> 24) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        auto push_xf1 = [&](uint16_t addr, uint32_t val) {
+            fifo.push_back(0x10u);
+            fifo.push_back(0x00u);
+            fifo.push_back(0x00u);
+            fifo.push_back(static_cast<uint8_t>((addr >> 8) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>(addr & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 24) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        // CopyClear = {0, 0, 0, 0}
+        push_bp(0x4F000000u);
+        push_bp(0x50000000u);
+        // Scissor (0, 0, 128, 128) -> TL=(342,342), BR=(342+127,342+127)
+        push_bp(0x20000000u | (342u << 12) | 342u);
+        push_bp(0x21000000u | (469u << 12) | 469u);
+        // BlendMode: blend_en=1, color_update=1, alpha_update=1, dst=GX_BL_DSTALPHA(6), src=GX_BL_INVDSTALPHA(7)
+        push_bp(0x41000000u | 1u | (1u << 3) | (1u << 4) | (6u << 5) | (7u << 8));
+        // DstAlpha: enable=1, alpha=128
+        push_bp(0x42000000u | (1u << 8) | 128u);
+        // COLOR0CNTRL: mat_src=GX_SRC_REG (0), light_enable=0
+        push_xf1(0x100Eu, 0u);
+        assert(gx.submit_fifo_bytes(fifo));
+
+        fzgx::GxEfbCopyCommand efb{};
+        efb.target_efb_id = fzgx::GxStateProcessor::kEfbTexIdBase + 7u;
+        efb.src_x = 0; efb.src_y = 0; efb.src_w = 128; efb.src_h = 128;
+        efb.dst_w = 64; efb.dst_h = 64;
+        efb.copy_fmt = 0u; // GX_TF_I4
+        efb.clear_efb = true;
+        efb.src_in_efb_coords = true;
+        efb.use_gx_clear_color = true;
+        gx.request_efb_copy(efb);
+
+        gx.begin_primitive(0x90u, true, false);
+        gx.push_vertex({{0, 0, -2}, {}, {1, 1, 1, 1}, {0, 0}, {}});
+        gx.push_vertex({{1, 0, -2}, {}, {1, 1, 1, 1}, {1, 0}, {}});
+        gx.push_vertex({{0, 1, -2}, {}, {1, 1, 1, 1}, {0, 1}, {}});
+        gx.end_primitive();
+        gx.end_frame();
+
+        const auto& fr = gx.completed_frame();
+        assert(fr.efb_width == 640u && fr.efb_height == 448u);
+        assert(fr.items.size() == 2u);
+        assert(fr.items[0].type == fzgx::GxCommandItem::Type::EfbCopy);
+        assert(fr.items[0].efb_copy.copy_fmt == 0u);
+        assert(fr.items[0].efb_copy.clear_rgba[3] == 0.0f);
+        assert(fr.items[1].type == fzgx::GxCommandItem::Type::Draw);
+        const auto& d = fr.items[1].draw;
+        assert(d.has_scissor && d.scissor[2] == 128u && d.scissor[3] == 128u);
+        assert(d.blend_state.blend_enable && !d.blend_state.subtract);
+        assert(d.blend_state.src_factor == 7u && d.blend_state.dst_factor == 6u);
+        assert(d.blend_state.color_update && d.blend_state.alpha_update);
+        assert(d.blend_state.dst_alpha_enable && d.blend_state.dst_alpha == 128u);
+        assert(!d.has_vertex_color); // GX_SRC_REG overrides vertex color
     }
 
     // 3. CP VCD + VAT 2D S16 quad decoding, BP 0x94 display-list texture bind, and FIFO error counter

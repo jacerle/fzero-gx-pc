@@ -402,6 +402,28 @@ std::array<float, 16> gx_build_vulkan_projection(const float gx_proj_row_major[1
     return col;
 }
 
+GxBlendState gx_blend_state_from_mode(GxBlendMode mode) {
+    GxBlendState st{};
+    switch (mode) {
+    case GxBlendMode::AlphaBlend:
+        st.blend_enable = true;
+        st.src_factor = 4; // GX_BL_SRCALPHA
+        st.dst_factor = 5; // GX_BL_INVSRCALPHA
+        break;
+    case GxBlendMode::Additive:
+        st.blend_enable = true;
+        st.src_factor = 4; // GX_BL_SRCALPHA
+        st.dst_factor = 1; // GX_BL_ONE
+        break;
+    case GxBlendMode::Opaque:
+    case GxBlendMode::Cutout:
+    default:
+        st.blend_enable = false;
+        break;
+    }
+    return st;
+}
+
 GxStateProcessor::GxStateProcessor() {
     reset_state();
 }
@@ -425,17 +447,23 @@ void GxStateProcessor::reset_state() {
     cp_vat_c_.fill(0);
     cp_array_base_.fill(0);
     cp_array_stride_.fill(0);
+    efb_width_ = 640;
+    efb_height_ = 480;
     xf_viewport_raw_ = {320.0f, -240.0f, 16777215.0f, 662.0f, 582.0f, 16777215.0f};
     viewport_ = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     scissor_ = {0u, 0u, 640u, 480u};
+    has_viewport_ = false;
+    has_scissor_ = false;
     scissor_offset_x_ = 0;
     scissor_offset_y_ = 0;
     copy_clear_rgba_ = {0.0f, 0.0f, 0.0f, 1.0f};
     copy_clear_z_ = 0x00FFFFFFu;
     vtx_desc_mask_ = (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13);
     use_vtxfmt1_ = false;
+    chan0_mat_src_vtx_ = true;
     cull_ = GxCullMode::Back;
     blend_ = GxBlendMode::Opaque;
+    blend_state_ = GxBlendState{};
     depth_test_ = true;
     depth_write_ = true;
     depth_func_ = GxCompare::LEqual;
@@ -457,6 +485,8 @@ void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target
     std::lock_guard lock(mu_);
     active_.frame_width = width;
     active_.frame_height = height;
+    active_.efb_width = efb_width_;
+    active_.efb_height = efb_height_;
     active_.aspect_ratio = target_aspect;
     active_.hor_plus = enable_hor_plus;
     active_.vertices.clear();
@@ -567,6 +597,7 @@ void GxStateProcessor::set_cull_mode(GxCullMode cull) {
 void GxStateProcessor::set_blend_mode(GxBlendMode blend) {
     std::lock_guard lock(mu_);
     blend_ = blend;
+    blend_state_ = gx_blend_state_from_mode(blend);
 }
 
 void GxStateProcessor::set_z_mode(bool depth_test, GxCompare func, bool depth_write) {
@@ -689,11 +720,16 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     d.tev = tev_;
     d.cull = cull_;
     d.blend = blend_;
+    d.blend_state = blend_state_;
     d.depth_test = depth_test_;
     d.depth_write = depth_write_;
     d.depth_func = depth_func_;
     d.tex_ids = bound_tex_;
-    d.has_vertex_color = has_vtx_color;
+    d.viewport = viewport_;
+    d.scissor = scissor_;
+    d.has_viewport = has_viewport_;
+    d.has_scissor = has_scissor_;
+    d.has_vertex_color = has_vtx_color && chan0_mat_src_vtx_;
     d.env_map_uv1 = env_map_uv1;
     d.is_ortho = is_ortho_;
 
@@ -771,11 +807,24 @@ void GxStateProcessor::end_primitive() {
     emit_draw(ibase, icount, active_prim_has_vtx_color_, active_prim_env_map_);
 }
 
+void GxStateProcessor::set_efb_size(uint32_t width, uint32_t height) {
+    std::lock_guard lock(mu_);
+    if (width > 0u && height > 0u) {
+        efb_width_ = width;
+        efb_height_ = height;
+        active_.efb_width = width;
+        active_.efb_height = height;
+    }
+}
+
 void GxStateProcessor::request_efb_copy(const GxEfbCopyCommand& cmd) {
     std::lock_guard lock(mu_);
     GxCommandItem item{};
     item.type = GxCommandItem::Type::EfbCopy;
     item.efb_copy = cmd;
+    if (item.efb_copy.use_gx_clear_color) {
+        item.efb_copy.clear_rgba = copy_clear_rgba_;
+    }
     ++active_.efb_copy_count;
     active_.items.push_back(std::move(item));
 }
@@ -912,6 +961,7 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
         const int32_t right = static_cast<int32_t>((reg_val >> 12) & 0x7FFu) - 342 - scissor_offset_x_;
         scissor_[2] = static_cast<uint32_t>(std::max(0, right - static_cast<int32_t>(scissor_[0]) + 1));
         scissor_[3] = static_cast<uint32_t>(std::max(0, bot - static_cast<int32_t>(scissor_[1]) + 1));
+        has_scissor_ = true;
     } else if (reg_id == 0x59u) { // GX_BP_REG_SCISSOROFFSET
         scissor_offset_x_ = (static_cast<int32_t>(reg_val & 0x3FFu) - 171) * 2;
         scissor_offset_y_ = (static_cast<int32_t>((reg_val >> 10) & 0x3FFu) - 171) * 2;
@@ -933,16 +983,27 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
         depth_test_ = (reg_val & 1u) != 0;
         depth_func_ = static_cast<GxCompare>((reg_val >> 1) & 7u);
         depth_write_ = ((reg_val >> 4) & 1u) != 0;
-    } else if (reg_id == 0x41u) { // GX_BP_REG_BLENDMODE
+    } else if (reg_id == 0x41u) { // GX_BP_REG_BLENDMODE (cmode0)
         const bool blend_en = (reg_val & 1u) != 0;
+        const bool subtract = ((reg_val >> 11) & 1u) != 0;
         const uint32_t dst_factor = (reg_val >> 5) & 7u;
-        if (!blend_en) {
+        const uint32_t src_factor = (reg_val >> 8) & 7u;
+        blend_state_.blend_enable = blend_en || subtract;
+        blend_state_.subtract = subtract;
+        blend_state_.src_factor = static_cast<uint8_t>(src_factor);
+        blend_state_.dst_factor = static_cast<uint8_t>(dst_factor);
+        blend_state_.color_update = ((reg_val >> 3) & 1u) != 0;
+        blend_state_.alpha_update = ((reg_val >> 4) & 1u) != 0;
+        if (!blend_state_.blend_enable) {
             blend_ = GxBlendMode::Opaque;
         } else if (dst_factor == 1u) { // GX_BL_ONE
             blend_ = GxBlendMode::Additive;
         } else {
             blend_ = GxBlendMode::AlphaBlend;
         }
+    } else if (reg_id == 0x42u) { // GX_BP_REG_DSTALPHA (cmode1)
+        blend_state_.dst_alpha = static_cast<uint8_t>(reg_val & 0xFFu);
+        blend_state_.dst_alpha_enable = ((reg_val >> 8) & 1u) != 0;
     } else if (reg_id == 0x4Fu) { // GX_BP_REG_COPYCLEARAR
         copy_clear_rgba_[0] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
         copy_clear_rgba_[3] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
@@ -1068,6 +1129,7 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
         mat_color_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
         mat_color_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
     } else if (addr == 0x100Eu) { // COLOR0CNTRL
+        chan0_mat_src_vtx_ = (val & 1u) != 0;
         tev_.enable_lighting = ((val >> 1) & 1u) != 0;
     } else if (addr == 0x1018u) { // MATRIXINDEX0
         const uint32_t slot = (val & 0x3Fu) / 3u;
@@ -1090,6 +1152,7 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
             viewport_[3] = -sy * 2.0f;
             viewport_[4] = (oz - sz) / kZScale;
             viewport_[5] = oz / kZScale;
+            has_viewport_ = true;
         }
     } else if (addr >= 0x1020u && addr <= 0x1025u) { // PROJECTIONA..F
         xf_proj_params_[addr - 0x1020u] = bits_to_f32(val);
@@ -1446,6 +1509,7 @@ GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {
     s.cp_vcd_hi = cp_vcd_hi_;
     s.cull = cull_;
     s.blend = blend_;
+    s.blend_state = blend_state_;
     s.depth_test = depth_test_;
     s.depth_write = depth_write_;
     s.depth_func = depth_func_;

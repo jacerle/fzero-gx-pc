@@ -148,6 +148,7 @@ private:
         VkImageView view{VK_NULL_HANDLE};
         uint32_t width{0};
         uint32_t height{0};
+        uint32_t copy_fmt{6u};
         VkImageLayout layout{VK_IMAGE_LAYOUT_UNDEFINED};
         bool valid{false};
     };
@@ -187,12 +188,12 @@ private:
                              uint32_t height,
                              const uint8_t* rgba,
                              GpuTexture& out_tex);
-    bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height);
+    bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt = 6u);
     void destroy_texture(GpuTexture& tex);
 
     VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest);
     VkPipeline get_or_create_pipeline(GxCullMode cull,
-                                      GxBlendMode blend,
+                                      const GxBlendState& blend,
                                       bool depth_test,
                                       bool depth_write,
                                       GxCompare depth_func,

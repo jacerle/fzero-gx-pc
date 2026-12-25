@@ -1,6 +1,6 @@
 --- a/src/rel/main_rel/prog.c
 +++ b/src/rel/main_rel/prog.c
-@@ -128,8 +128,14 @@
+@@ -128,35 +128,25 @@
  #endif
  }
  
@@ -14,4 +14,43 @@
 +    }
      if ((s32)screen_mode == SCREEN_WIDE || (s32)screen_mode == SCREEN_LETTERBOX) {
          return 1;
+     }
+     return 0;
+ }
+ 
+ void prog_init_question(void) {
+-    u32 ticks;
+-    u32 start;
+-
+-    if (VIGetDTVStatus() != 0) {
+-        pad_update();
+-        start = OSGetTick();
+-        do {
+-            ticks = (OS_BUS_CLOCK >> 2) / 1000;
+-        } while (((OSGetTick() / ticks) - (start / ticks)) < 500);
+-        pad_update();
+-        if (PAD_BIT(pad_buttons[0].held.buttons, PAD_B) || PAD_BIT(pad_buttons[1].held.buttons, PAD_B) ||
+-            PAD_BIT(pad_buttons[2].held.buttons, PAD_B) || PAD_BIT(pad_buttons[3].held.buttons, PAD_B) ||
+-            OSGetProgressiveMode() != 0) {
+-            prog_question->enabled = 1;
+-            return;
+-        }
+-        prog_question->enabled = 0;
+-        return;
+-    }
++    OSSetProgressiveMode(1);
++    av_system_set_render_mode(1);
+     prog_question->enabled = 0;
++    prog_question->progressive = 1;
+ }
+ 
+ void prog_start_question(void) {
+@@ -521,7 +511,7 @@
+         prog_draw_question();
+         result = prog_step_question();
+     } else {
+-        OSSetProgressiveMode(0);
++        OSSetProgressiveMode(1);
+         prog_question->enabled = 0;
+         result = 1;
      }

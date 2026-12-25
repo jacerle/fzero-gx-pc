@@ -171,6 +171,19 @@ std::array<float, 16> gx_build_vulkan_projection(const float gx_proj_row_major[1
 std::array<float, 16> gx_make_perspective_mtx(float fov_y_deg, float aspect, float znear, float zfar);
 std::array<float, 16> gx_make_ortho_mtx(float top, float bottom, float left, float right, float znear, float zfar);
 
+struct GxBlendState {
+    bool blend_enable{false};
+    bool subtract{false};
+    uint8_t src_factor{4}; // GX_BL_SRCALPHA
+    uint8_t dst_factor{5}; // GX_BL_INVSRCALPHA
+    bool color_update{true};
+    bool alpha_update{true};
+    bool dst_alpha_enable{false};
+    uint8_t dst_alpha{0};
+};
+
+GxBlendState gx_blend_state_from_mode(GxBlendMode mode);
+
 struct GxDrawCommand {
     uint32_t first_index{0};
     uint32_t index_count{0};
@@ -183,10 +196,15 @@ struct GxDrawCommand {
     GxTevConfig tev{};
     GxCullMode cull{GxCullMode::Back};
     GxBlendMode blend{GxBlendMode::Opaque};
+    GxBlendState blend_state{};
     bool depth_test{true};
     bool depth_write{true};
     GxCompare depth_func{GxCompare::LEqual};
     std::array<int32_t, 4> tex_ids{-1, -1, -1, -1}; // >= 0x10000 => EFB copy slot
+    std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
+    bool has_viewport{false};
+    bool has_scissor{false};
     bool has_vertex_color{true};
     bool env_map_uv1{false};
     bool is_ortho{false};
@@ -200,7 +218,10 @@ struct GxEfbCopyCommand {
     uint32_t src_h{480};
     uint32_t dst_w{320};
     uint32_t dst_h{240};
+    uint32_t copy_fmt{6u}; // GX_TF_RGBA8
     bool clear_efb{false};
+    bool src_in_efb_coords{false};
+    bool use_gx_clear_color{false};
     std::array<float, 4> clear_rgba{0.03f, 0.04f, 0.08f, 1.0f};
 };
 
@@ -217,6 +238,8 @@ struct GxCommandItem {
 struct GxFrameCommands {
     uint32_t frame_width{640};
     uint32_t frame_height{480};
+    uint32_t efb_width{640};
+    uint32_t efb_height{480};
     float aspect_ratio{4.0f / 3.0f};
     bool hor_plus{true};
     std::vector<GxVertex> vertices;
@@ -278,7 +301,8 @@ public:
     void push_vertex(const GxVertex& v);
     void end_primitive();
 
-    // EFB copy-to-texture
+    // EFB logical dimensions & copy-to-texture
+    void set_efb_size(uint32_t width, uint32_t height);
     void request_efb_copy(const GxEfbCopyCommand& cmd);
 
     // Raw GX FIFO stream submission (from C bridge fzgx_gx_fifo_*)
@@ -311,6 +335,7 @@ public:
         uint32_t cp_vcd_hi{0};
         GxCullMode cull{GxCullMode::Back};
         GxBlendMode blend{GxBlendMode::Opaque};
+        GxBlendState blend_state{};
         bool depth_test{true};
         bool depth_write{true};
         GxCompare depth_func{GxCompare::LEqual};
@@ -354,9 +379,13 @@ private:
     std::array<uint32_t, 16> cp_array_stride_{};
 
     // Viewport, scissor & clear state decoded from XF/BP
+    uint32_t efb_width_{640};
+    uint32_t efb_height_{480};
     std::array<float, 6> xf_viewport_raw_{320.0f, -240.0f, 16777215.0f, 662.0f, 582.0f, 16777215.0f};
     std::array<float, 6> viewport_{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     std::array<uint32_t, 4> scissor_{0u, 0u, 640u, 480u};
+    bool has_viewport_{false};
+    bool has_scissor_{false};
     int32_t scissor_offset_x_{0};
     int32_t scissor_offset_y_{0};
     std::array<float, 4> copy_clear_rgba_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -364,8 +393,10 @@ private:
 
     uint32_t vtx_desc_mask_{(1u << 9) | (1u << 10) | (1u << 11) | (1u << 13)};
     bool use_vtxfmt1_{false};
+    bool chan0_mat_src_vtx_{true};
     GxCullMode cull_{GxCullMode::Back};
     GxBlendMode blend_{GxBlendMode::Opaque};
+    GxBlendState blend_state_{};
     bool depth_test_{true};
     bool depth_write_{true};
     GxCompare depth_func_{GxCompare::LEqual};

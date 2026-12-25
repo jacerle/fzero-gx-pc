@@ -362,9 +362,12 @@ void fzgx_gx_set_fog(uint8_t fog_type, float start_z, float end_z, float near_z,
         static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f,
         static_cast<float>(b) / 255.0f, static_cast<float>(a) / 255.0f);
 }
+void fzgx_gx_set_efb_size(uint32_t width, uint32_t height) {
+    fzgx::global_gx_state().set_efb_size(width, height);
+}
 void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t src_y,
                               uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
-                              bool clear_efb) {
+                              bool clear_efb, uint32_t copy_fmt) {
     fzgx::GxEfbCopyCommand cmd{};
     cmd.target_efb_id = target_efb_id;
     cmd.src_x = src_x;
@@ -373,7 +376,10 @@ void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t s
     cmd.src_h = src_h;
     cmd.dst_w = dst_w;
     cmd.dst_h = dst_h;
+    cmd.copy_fmt = copy_fmt;
     cmd.clear_efb = clear_efb;
+    cmd.src_in_efb_coords = true;
+    cmd.use_gx_clear_color = true;
     fzgx::global_gx_state().request_efb_copy(cmd);
 }
 

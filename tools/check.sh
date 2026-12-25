@@ -15,6 +15,16 @@ if [[ -d "$DECOMP_DIR/.git" ]] && [[ -n "$(git -C "$DECOMP_DIR" status --porcela
     exit 1
 fi
 
+# Fast pre-build validation: verify every downstream decomp patch applies cleanly.
+if [[ -d "$DECOMP_DIR/src" ]] && [[ -d "$ROOT/patches/decomp" ]]; then
+    while IFS= read -r -d '' patch_file; do
+        if ! git -C "$DECOMP_DIR" apply --check --whitespace=nowarn "$patch_file"; then
+            echo "ERROR: downstream patch failed dry-run apply: $patch_file" >&2
+            exit 1
+        fi
+    done < <(find "$ROOT/patches/decomp" -name '*.patch' -type f -print0 | sort -z)
+fi
+
 # Reconfigure if the build directory is missing or CMakeCache does not exist.
 if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
     EXTRA_ARGS=(
