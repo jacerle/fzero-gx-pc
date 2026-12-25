@@ -2,6 +2,8 @@ id: io.github.fzerogx.FZeroGXPC
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: fzero-gx-pc
 
 finish-args:
@@ -13,6 +15,23 @@ finish-args:
   - --device=all
 
 modules:
+  - name: librashader
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/librashader/cargo
+    build-commands:
+      - cargo build --release -p librashader-capi --no-default-features --features runtime-vulkan
+      - LIB_SO="$(find target/release -maxdepth 1 -name '*librashader*.so' | head -n 1)" && install -Dm755 "$LIB_SO" /app/lib/fzero-gx-pc/librashader.so
+      - install -Dm644 LICENSE.md /app/share/licenses/io.github.fzerogx.FZeroGXPC/librashader-LICENSE.md
+    sources:
+      - type: archive
+        url: https://github.com/SnowflakePowered/librashader/archive/refs/tags/librashader-v0.12.0.tar.gz
+        sha256: 4bf8cf2489d00848dcabbf2163204093776082da4217d5a5db45e4cbf335cedf
+
   - name: fzero-gx-pc
     buildsystem: cmake-ninja
     config-opts:

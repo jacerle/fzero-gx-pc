@@ -25,6 +25,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 
 ## Host Subsystems (Input & Shaders)
 - Route all host gamepad rumble through `RumbleLimiter` (`src/input/rumble_limiter.hpp`) so `PADControlMotor` 60 Hz repeats and `RUMBLE_HALF` PWM stay rate-limited and deduplicated while stops go out immediately; honour `ControllerPortConfig::rumble_enabled` and resolve the port's bound `SDL_JoystickID`.
+- Route all shader/internal-resolution/FSR interactions through `resolve_effective_shader_pipeline()` (`src/core/shader_presets.hpp`) so pre-installed presets auto-configure internal resolution and suppress conflicting post-FX without mutating the user's saved `internal_resolution_scale`.
 - Keep GLSL `layout(push_constant)` blocks (`shaders/*.frag`) and their matching C++ `*PushConstants` structs (`src/video/vulkan_renderer.cpp`) in strict field-order lockstep.
 
 ## Testing

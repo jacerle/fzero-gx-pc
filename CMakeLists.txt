@@ -208,6 +208,7 @@ endfunction()
 add_library(fzgx_core STATIC
     src/core/paths.cpp
     src/core/config.cpp
+    src/core/shader_presets.cpp
     src/disc/sha1.cpp
     src/disc/disc_image.cpp
     src/disc/rvz_backend.cpp
@@ -250,7 +251,10 @@ if(NOT DEFINED FZGX_GIT_SHA OR FZGX_GIT_SHA STREQUAL "")
         endif()
     endif()
 endif()
-target_compile_definitions(fzgx_core PUBLIC FZGX_GIT_SHA="${FZGX_GIT_SHA}")
+target_compile_definitions(fzgx_core PUBLIC
+    FZGX_GIT_SHA="${FZGX_GIT_SHA}"
+    FZGX_SOURCE_SHADERS_PRESETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders/presets"
+)
 target_include_directories(fzgx_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -568,6 +572,13 @@ target_link_libraries(fzero-gx-pc PRIVATE
 )
 fzgx_apply_warnings(fzero-gx-pc)
 
+add_custom_command(TARGET fzero-gx-pc POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/presets"
+    "$<TARGET_FILE_DIR:fzero-gx-pc>/shaders/presets"
+    COMMENT "Copying pre-installed librashader presets to build directory"
+)
+
 if(WIN32)
     add_custom_command(TARGET fzero-gx-pc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -577,6 +588,9 @@ endif()
 
 install(TARGETS fzero-gx-pc
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/shaders/presets"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/fzero-gx-pc/shaders"
 )
 if(UNIX AND NOT APPLE)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/io.github.fzerogx.FZeroGXPC.desktop"

@@ -1,4 +1,5 @@
 #include "video/vulkan_renderer.hpp"
+#include "core/shader_presets.hpp"
 #include "platform/platform_services.hpp"
 
 #include "embedded_shaders.hpp"
@@ -487,11 +488,10 @@ void VulkanRenderer::update_offscreen_dimensions(const AppConfig& config) {
     const float aspect = resolve_aspect_ratio(
         config.aspect_ratio, swapchain_extent_.width, swapchain_extent_.height);
 
-    const bool force_480p =
-        (config.shader_backend == ShaderBackendMode::Librashader) &&
-        config.librashader_feed_480p;
-
-    const uint32_t base_h = force_480p ? 480u : static_cast<uint32_t>(480 * std::clamp(config.internal_resolution_scale, 1, 8));
+    const EffectiveShaderPipeline pipeline = resolve_effective_shader_pipeline(config);
+    const uint32_t base_h = pipeline.force_480p_input
+                                ? 480u
+                                : static_cast<uint32_t>(480 * std::clamp(pipeline.effective_internal_scale, 1, 8));
     const uint32_t base_w = std::max(16u, static_cast<uint32_t>(std::lround(static_cast<float>(base_h) * aspect)));
     offscreen_width_ = base_w;
     offscreen_height_ = base_h;
@@ -1156,11 +1156,12 @@ void VulkanRenderer::reload_librashader(const AppConfig& config) {
         config.librashader_dll_path != librashader_.loaded_library_path()) {
         librashader_.try_load_library(config.librashader_dll_path);
     }
+    const std::filesystem::path preset_path = resolve_active_librashader_preset_path(config);
     if (config.shader_backend == ShaderBackendMode::Librashader &&
-        !config.librashader_preset_path.empty() &&
+        !preset_path.empty() &&
         librashader_.is_library_loaded()) {
         librashader_.load_preset(
-            config.librashader_preset_path,
+            preset_path,
             instance_,
             physical_device_,
             device_,
@@ -1369,8 +1370,9 @@ void VulkanRenderer::render_frame(const AppConfig& config,
     }
 
     // 1b. Optional AMD FSR 1.0 (EASU + RCAS) pass
+    const EffectiveShaderPipeline pipeline = resolve_effective_shader_pipeline(config);
     bool using_fsr = false;
-    if (config.fsr_enabled && fsr_easu_pipeline_ != VK_NULL_HANDLE &&
+    if (pipeline.effective_fsr_enabled && fsr_easu_pipeline_ != VK_NULL_HANDLE &&
         fsr_rcas_pipeline_ != VK_NULL_HANDLE && fsr_width_ > 0 && fsr_height_ > 0) {
         FsrPushConstants fpc{};
         fpc.src_width = static_cast<float>(offscreen_width_);

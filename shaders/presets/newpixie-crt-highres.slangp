@@ -1,0 +1,42 @@
+# F-Zero GX PC — Pre-installed High-Res Preset: NewPixie-CRT (High-Res 3D)
+# Resolution-independent phosphor glow, glass curvature, and fine scanlines
+# tuned for crisp high-speed 3D racing at full internal resolution.
+# Upstream shader: Mattias Gustavsson NewPixie-CRT (MIT / Public Domain)
+
+shaders = "4"
+
+shader0 = "shaders/newpixie/accumulate.slang"
+alias0 = "accum1"
+scale0 = "1.0"
+scale_type0 = "source"
+filter_linear0 = "true"
+
+shader1 = "shaders/newpixie/blur_horiz.slang"
+alias1 = "blur1"
+scale1 = "1.0"
+scale_type1 = "source"
+filter_linear1 = "true"
+
+shader2 = "shaders/newpixie/blur_vert.slang"
+alias2 = "blur2"
+scale2 = "1.0"
+scale_type2 = "source"
+filter_linear2 = "true"
+
+shader3 = "shaders/newpixie/newpixie-crt.slang"
+filter_linear3 = "true"
+scale_type3 = "viewport"
+
+textures = "frametexture"
+frametexture = "shaders/newpixie/crtframe.png"
+frametexture_linear = "true"
+frametexture_wrap_mode = "clamp_to_border"
+
+parameters = "acc_modulate;use_frame;curvature;wiggle_toggle;scanroll;vignette;ghosting"
+acc_modulate = "0.35"
+use_frame = "0.0"
+curvature = "0.50"
+wiggle_toggle = "0.0"
+scanroll = "0.0"
+vignette = "0.65"
+ghosting = "0.35"

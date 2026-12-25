@@ -6,6 +6,7 @@
 #include "boot/boot.h"
 #include "core/config.hpp"
 #include "core/paths.hpp"
+#include "core/shader_presets.hpp"
 #include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "input/input_manager.hpp"
@@ -75,6 +76,28 @@ int run_headless_smoke() {
     std::string vk_summary;
     VulkanRenderer::headless_probe(vk_summary);
 
+    LibrashaderBridge libra;
+    libra.try_load_library(cfg.librashader_dll_path);
+    const auto presets = preinstalled_shader_presets();
+    size_t presets_found = 0;
+    size_t presets_validated = 0;
+    for (const auto& p : presets) {
+        const auto p_path = resolve_preinstalled_preset_path(p.id);
+        if (p_path.empty()) {
+            std::cerr << "[smoke] Missing pre-installed shader preset: " << p.id << "\n";
+            return 1;
+        }
+        ++presets_found;
+        if (libra.is_library_loaded()) {
+            std::string p_err;
+            if (!libra.validate_preset_file(p_path, &p_err)) {
+                std::cerr << "[smoke] Invalid librashader preset '" << p.id << "': " << p_err << "\n";
+                return 1;
+            }
+            ++presets_validated;
+        }
+    }
+
     std::cout << "[smoke] fzero-gx-pc (" << FZGX_GIT_SHA << ") headless check\n";
     std::cout << "[smoke] Config dir: " << paths.config_dir << "\n";
     std::cout << "[smoke] RVZ Zstandard: v" << ZSTD_versionString() << "\n";
@@ -82,6 +105,8 @@ int run_headless_smoke() {
     std::cout << "[smoke] Card Slot A: " << card.slot_dir(0) << " (" << card.files(0).size() << " .gci)\n";
     std::cout << "[smoke] Card Slot B: " << card.slot_dir(1) << " (" << card.files(1).size() << " .gci)\n";
     std::cout << "[smoke] Vulkan probe: " << vk_summary << "\n";
+    std::cout << "[smoke] librashader: " << libra.status_message()
+              << " (presets: " << presets_found << " found, " << presets_validated << " validated)\n";
     return 0;
 }
 

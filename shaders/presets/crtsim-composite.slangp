@@ -1,0 +1,35 @@
+# F-Zero GX PC — Pre-installed Nostalgia Preset: CRTSim (2003 Composite TV)
+# Authentic NTSC composite signal bleed, shadow mask, and CRT bloom.
+# Automatically fed 480p by the renderer so composite artifacts look authentic.
+# Upstream shader: CRTSim (Public Domain)
+
+shaders = "5"
+
+shader0 = "shaders/crtsim/composite.slang"
+filter_linear0 = "false"
+
+shader1 = "shaders/crtsim/screen.slang"
+alias1 = "CRTPASS"
+
+shader2 = "shaders/crtsim/post-downsample.slang"
+filter_linear2 = "true"
+
+shader3 = "shaders/crtsim/post-upsample.slang"
+filter_linear3 = "true"
+
+shader4 = "shaders/crtsim/present.slang"
+filter_linear4 = "true"
+scale_type4 = "viewport"
+
+textures = "NTSCArtifactSampler;shadowMaskSampler"
+NTSCArtifactSampler = "shaders/crtsim/artifacts.png"
+NTSCArtifactSampler_linear = "true"
+shadowMaskSampler = "shaders/crtsim/mask.png"
+shadowMaskSampler_linear = "true"
+
+parameters = "BloomPower;BloomScalar;Tuning_Overscan;Tuning_Barrel;mask_toggle"
+BloomPower = "1.0"
+BloomScalar = "0.10"
+Tuning_Overscan = "0.97"
+Tuning_Barrel = "0.15"
+mask_toggle = "1.0"

@@ -32,6 +32,9 @@ public:
     const std::string& loaded_library_path() const { return loaded_lib_path_; }
     const std::string& status_message() const { return status_message_; }
 
+    // Headless validation: parses a .slangp preset with librashader without creating a Vulkan chain.
+    bool validate_preset_file(const std::filesystem::path& preset_path, std::string* error_out = nullptr) const;
+
     bool load_preset(const std::filesystem::path& preset_path,
                      VkInstance instance,
                      VkPhysicalDevice physical_device,

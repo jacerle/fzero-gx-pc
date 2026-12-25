@@ -11,8 +11,12 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 namespace fzgx {
@@ -35,6 +39,32 @@ std::string consume_libra_error(const libra_instance_t& api, libra_error_t err) 
         api.error_free(&err);
     }
     return out;
+}
+
+std::filesystem::path current_executable_dir() {
+#if defined(_WIN32)
+    wchar_t buf[MAX_PATH]{};
+    const DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        return std::filesystem::path(buf).parent_path();
+    }
+#elif defined(__APPLE__)
+    char buf[4096]{};
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0) {
+        std::error_code ec;
+        auto canon = std::filesystem::weakly_canonical(buf, ec);
+        return (ec ? std::filesystem::path(buf) : canon).parent_path();
+    }
+#else
+    char buf[4096]{};
+    const ssize_t len = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) {
+        buf[len] = '\0';
+        return std::filesystem::path(buf).parent_path();
+    }
+#endif
+    return {};
 }
 
 _LIBRASHADER_IMPL_HANDLE open_libra_handle(const std::filesystem::path& path) {
@@ -160,6 +190,17 @@ bool LibrashaderBridge::try_load_library(const std::filesystem::path& explicit_p
 #else
     const char* lib_name = "librashader.so";
 #endif
+    const auto exe_dir = current_executable_dir();
+    if (!exe_dir.empty()) {
+        candidates.push_back(exe_dir / lib_name);
+        candidates.push_back(exe_dir / "lib" / lib_name);
+        candidates.push_back(exe_dir.parent_path() / "lib" / "fzero-gx-pc" / lib_name);
+        candidates.push_back(exe_dir.parent_path() / "lib" / lib_name);
+    }
+#if !defined(_WIN32) && !defined(__APPLE__)
+    candidates.push_back(std::filesystem::path("/app/lib/fzero-gx-pc") / lib_name);
+    candidates.push_back(std::filesystem::path("/app/lib") / lib_name);
+#endif
     candidates.push_back(std::filesystem::current_path() / lib_name);
     candidates.push_back(std::filesystem::current_path() / "lib" / lib_name);
     candidates.push_back(std::filesystem::path{}); // System / LD_LIBRARY_PATH / PATH search
@@ -188,6 +229,59 @@ bool LibrashaderBridge::try_load_library(const std::filesystem::path& explicit_p
     status_message_ = std::string(lib_name) +
                       " not found (optional). Place it beside the executable or set its path in Shaders tab.";
     return false;
+}
+
+bool LibrashaderBridge::validate_preset_file(const std::filesystem::path& preset_path,
+                                             std::string* error_out) const {
+    if (!library_loaded_ || !impl_ || !impl_->api.instance_loaded) {
+        if (error_out) *error_out = "librashader library not loaded";
+        return false;
+    }
+    if (preset_path.empty() || !std::filesystem::exists(preset_path)) {
+        if (error_out) *error_out = "preset file not found: " + preset_path.string();
+        return false;
+    }
+
+    libra_preset_ctx_t ctx = nullptr;
+    if (impl_->api.preset_ctx_create) {
+        libra_error_t err = impl_->api.preset_ctx_create(&ctx);
+        if (err) {
+            if (error_out) *error_out = consume_libra_error(impl_->api, err);
+            else consume_libra_error(impl_->api, err);
+            return false;
+        }
+        if (impl_->api.preset_ctx_set_runtime) {
+            impl_->api.preset_ctx_set_runtime(&ctx, LIBRA_PRESET_CTX_RUNTIME_VULKAN);
+        }
+        if (impl_->api.preset_ctx_set_core_name) {
+            impl_->api.preset_ctx_set_core_name(&ctx, "fzero-gx-pc");
+        }
+    }
+
+    libra_preset_opt_t preset_opt{};
+    preset_opt.version = LIBRASHADER_CURRENT_VERSION;
+    preset_opt.original_aspect_uniforms = true;
+    preset_opt.frametime_uniforms = true;
+    preset_opt.sensor_uniforms = false;
+
+    libra_shader_preset_t preset = nullptr;
+    libra_error_t err = impl_->api.preset_create_with_options(
+        preset_path.string().c_str(),
+        ctx ? &ctx : nullptr,
+        &preset_opt,
+        &preset);
+    if (ctx && impl_->api.preset_ctx_free) {
+        impl_->api.preset_ctx_free(&ctx);
+    }
+    if (err || !preset) {
+        const std::string msg = consume_libra_error(impl_->api, err);
+        if (error_out) *error_out = msg.empty() ? "preset parse failed" : msg;
+        return false;
+    }
+    if (impl_->api.preset_free) {
+        impl_->api.preset_free(&preset);
+    }
+    return true;
 }
 
 void LibrashaderBridge::unload_preset() {

@@ -1,0 +1,29 @@
+# F-Zero GX PC — Pre-installed High-Res Preset: CRT-Lottes (High-Res Arcade)
+# Preserves full supersampled horizontal internal resolution with 480-line
+# arcade aperture-grille scanlines and subtle phosphor bloom.
+# Upstream shader: Timothy Lottes CRT Shader (Public Domain)
+
+shaders = "2"
+
+shader0 = "shaders/stock.slang"
+filter_linear0 = "true"
+scale_type_x0 = "source"
+scale_x0 = "1.0"
+scale_type_y0 = "absolute"
+scale_y0 = "480"
+
+shader1 = "shaders/crt-lottes.slang"
+filter_linear1 = "false"
+scale_type1 = "viewport"
+
+parameters = "hardScan;hardPix;warpX;warpY;maskDark;maskLight;scaleInLinearGamma;shadowMask;brightBoost;bloomAmount"
+hardScan = "-8.0"
+hardPix = "-3.0"
+warpX = "0.015"
+warpY = "0.020"
+maskDark = "0.65"
+maskLight = "1.35"
+scaleInLinearGamma = "1.0"
+shadowMask = "3.0"
+brightBoost = "1.10"
+bloomAmount = "0.18"

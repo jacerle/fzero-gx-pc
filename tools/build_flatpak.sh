@@ -47,6 +47,8 @@ if [[ "$INSTALL_MODE" == "yes" ]] || { [[ "$INSTALL_MODE" == "auto" ]] && flatpa
     echo "[flatpak] Reinstalling --user $APP_ID..."
     flatpak install --user --reinstall -y "$BUNDLE_PATH" >>"$LOG_PATH" 2>&1
     echo "[flatpak] Installed --user $APP_ID."
+    echo "[flatpak] Running --headless-smoke check (including librashader preset validation)..."
+    flatpak run --user "$APP_ID" --headless-smoke
 else
     echo "[flatpak] Install: flatpak install --user --reinstall -y \"$BUNDLE_PATH\""
 fi

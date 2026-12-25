@@ -6,6 +6,7 @@
 #include "audio/audio_engine.hpp"
 #include "boot/boot.h"
 #include "core/config.hpp"
+#include "core/shader_presets.hpp"
 #include "core/paths.hpp"
 #include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
@@ -1806,6 +1807,90 @@ void test_gx_texmtx_texgen_and_draw_coalescing() {
     assert(std::fabs(f.vertices[0].uv1[1] - 0.30f) < 1e-4f);
 }
 
+void test_preinstalled_shader_presets(const std::filesystem::path& tmp) {
+    const auto presets = fzgx::preinstalled_shader_presets();
+    assert(presets.size() == 4);
+
+    const auto bundled_dir = fzgx::resolve_bundled_shaders_dir();
+    assert(!bundled_dir.empty());
+
+    // Every pre-installed preset and all shader passes / textures it references must exist on disk.
+    for (const auto& p : presets) {
+        const auto preset_path = fzgx::resolve_preinstalled_preset_path(p.id);
+        assert(!preset_path.empty());
+        assert(std::filesystem::exists(preset_path));
+
+        std::ifstream in(preset_path);
+        assert(in.good());
+        std::string line;
+        int shader_refs = 0;
+        while (std::getline(in, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = line.substr(0, eq);
+            std::string val = line.substr(eq + 1);
+            auto trim = [](std::string& s) {
+                while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '"')) s.erase(s.begin());
+                while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '"')) s.pop_back();
+            };
+            trim(key);
+            trim(val);
+            if (key.starts_with("shader") && key != "shaders") {
+                const auto ref_path = preset_path.parent_path() / val;
+                assert(std::filesystem::exists(ref_path));
+                ++shader_refs;
+            } else if (val.ends_with(".png")) {
+                const auto ref_path = preset_path.parent_path() / val;
+                assert(std::filesystem::exists(ref_path));
+            }
+        }
+        assert(shader_refs >= 2);
+    }
+
+    // High-res preset auto-configures minimum 2x supersampled internal res and disables FSR.
+    fzgx::AppConfig cfg = fzgx::make_default_config();
+    cfg.internal_resolution_scale = 1;
+    cfg.fsr_enabled = true;
+    assert(fzgx::select_preinstalled_librashader_preset(cfg, "crt-hyllian-highres"));
+    {
+        const auto pipe = fzgx::resolve_effective_shader_pipeline(cfg);
+        assert(!pipe.force_480p_input);
+        assert(pipe.effective_internal_scale == 2);
+        assert(pipe.internal_scale_managed);
+        assert(!pipe.effective_fsr_enabled);
+        assert(pipe.fsr_managed);
+        assert(!pipe.summary.empty());
+    }
+
+    // High-res preset preserves higher user internal resolution (e.g. 4x).
+    cfg.internal_resolution_scale = 4;
+    {
+        const auto pipe = fzgx::resolve_effective_shader_pipeline(cfg);
+        assert(!pipe.force_480p_input);
+        assert(pipe.effective_internal_scale == 4);
+        assert(!pipe.internal_scale_managed);
+        assert(!pipe.effective_fsr_enabled);
+    }
+
+    // Composite preset forces 480p regardless of user's 4x setting.
+    assert(fzgx::select_preinstalled_librashader_preset(cfg, "crtsim-composite"));
+    {
+        const auto pipe = fzgx::resolve_effective_shader_pipeline(cfg);
+        assert(pipe.force_480p_input);
+        assert(pipe.effective_internal_scale == 1);
+        assert(pipe.internal_scale_managed);
+        assert(!pipe.effective_fsr_enabled);
+    }
+
+    // Config JSON round-trip preserves librashader_preset_id.
+    const auto cfg_path = tmp / "shader_preset_cfg.json";
+    assert(fzgx::save_config(cfg_path, cfg));
+    fzgx::AppConfig loaded;
+    assert(fzgx::load_config(cfg_path, loaded));
+    assert(loaded.librashader_preset_id == "crtsim-composite");
+    assert(loaded.shader_backend == fzgx::ShaderBackendMode::Librashader);
+}
+
 } // namespace
 
 int main() {
@@ -1821,6 +1906,7 @@ int main() {
     test_dol_and_rel_parsers();
     test_gci_memory_card(tmp);
     test_config_roundtrip(tmp);
+    test_preinstalled_shader_presets(tmp);
     test_input_calibration_math();
     test_rumble_limiter();
     test_mwcc_shims();

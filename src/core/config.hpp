@@ -90,8 +90,9 @@ struct AppConfig {
     // Shaders & Post-FX
     ShaderBackendMode shader_backend{ShaderBackendMode::BuiltinCrt};
     std::string librashader_dll_path{};
+    std::string librashader_preset_id{"crt-hyllian-highres"}; // Empty = custom librashader_preset_path
     std::string librashader_preset_path{};
-    bool librashader_feed_480p{true};
+    bool librashader_feed_480p{false};
     std::map<std::string, float> librashader_params{};
     BuiltinCrtSettings builtin_crt{};
     bool fsr_enabled{false};

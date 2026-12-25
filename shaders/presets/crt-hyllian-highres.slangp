@@ -1,0 +1,25 @@
+# F-Zero GX PC — Pre-installed High-Res Preset: CRT-Hyllian (High-Res / BVM)
+# Preserves full supersampled horizontal internal resolution while cleanly
+# supersampling vertically to 480 scanlines for Moire-free 1080p/1440p/4K output.
+# Upstream shader: Hyllian's CRT Shader (MIT License)
+
+shaders = "2"
+
+shader0 = "shaders/stock.slang"
+filter_linear0 = "true"
+scale_type_x0 = "source"
+scale_x0 = "1.0"
+scale_type_y0 = "absolute"
+scale_y0 = "480"
+
+shader1 = "shaders/hyllian/crt-hyllian-fast.slang"
+filter_linear1 = "false"
+scale_type1 = "viewport"
+
+parameters = "MASK_INTENSITY;InputGamma;OutputGamma;BRIGHTBOOST;SCANLINES;SHARPER"
+MASK_INTENSITY = "0.35"
+InputGamma = "2.4"
+OutputGamma = "2.2"
+BRIGHTBOOST = "1.25"
+SCANLINES = "0.55"
+SHARPER = "1.0"

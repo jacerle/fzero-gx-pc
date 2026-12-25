@@ -1,4 +1,5 @@
 #include "ui/overlay.hpp"
+#include "core/shader_presets.hpp"
 
 #include <imgui.h>
 #include <algorithm>
@@ -159,8 +160,10 @@ void OverlayUI::tick_background_tasks() {
         }
     }
     if (!preset_pick.empty()) {
+        config_.librashader_preset_id.clear();
         config_.librashader_preset_path = preset_pick;
         config_.shader_backend = ShaderBackendMode::Librashader;
+        config_.librashader_params.clear();
         config_dirty_ = true;
         renderer_.apply_video_config(config_);
         renderer_.reload_librashader(config_);
@@ -1329,9 +1332,21 @@ void OverlayUI::tab_video_aspect() {
                 d.internal_width, d.internal_height, d.swapchain_width, d.swapchain_height);
     ImGui::Separator();
 
-    if (ImGui::SliderInt("Internal Resolution Scale", &config_.internal_resolution_scale, 1, 8, "%dx (x 480p)")) {
-        config_dirty_ = true;
-        renderer_.apply_video_config(config_);
+    const EffectiveShaderPipeline pipeline = resolve_effective_shader_pipeline(config_);
+    if (pipeline.force_480p_input) {
+        ImGui::BeginDisabled();
+        int forced_scale = 1;
+        ImGui::SliderInt("Internal Resolution Scale", &forced_scale, 1, 8, "1x (480p - managed by shader)");
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("%s", pipeline.summary.c_str());
+    } else {
+        if (ImGui::SliderInt("Internal Resolution Scale", &config_.internal_resolution_scale, 1, 8, "%dx (x 480p)")) {
+            config_dirty_ = true;
+            renderer_.apply_video_config(config_);
+        }
+        if (pipeline.internal_scale_managed && !pipeline.summary.empty()) {
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "%s", pipeline.summary.c_str());
+        }
     }
 
     int ar_idx = static_cast<int>(config_.aspect_ratio);
@@ -1386,6 +1401,7 @@ void OverlayUI::tab_video_aspect() {
 
 void OverlayUI::tab_shaders() {
     const auto& d = renderer_.diagnostics();
+    const EffectiveShaderPipeline pipeline = resolve_effective_shader_pipeline(config_);
     ImGui::Text("Pipeline: Internal %ux%u -> Output %ux%u",
                 d.internal_width, d.internal_height, d.swapchain_width, d.swapchain_height);
 
@@ -1393,18 +1409,30 @@ void OverlayUI::tab_shaders() {
     const char* modes[] = {"None (Sharp)", "Built-in CRT Shader (VGA / 480p BVM)", "librashader (.slangp)"};
     if (ImGui::Combo("Post-Processing Mode", &mode, modes, 3)) {
         config_.shader_backend = static_cast<ShaderBackendMode>(mode);
+        if (config_.shader_backend == ShaderBackendMode::Librashader &&
+            config_.librashader_preset_id.empty() &&
+            config_.librashader_preset_path.empty()) {
+            select_preinstalled_librashader_preset(config_, "crt-hyllian-highres");
+        }
         config_dirty_ = true;
         renderer_.apply_video_config(config_);
         renderer_.reload_librashader(config_);
     }
 
-    if (ImGui::Checkbox("AMD FSR 1.0 Upscaling (EASU + RCAS)", &config_.fsr_enabled)) {
-        config_dirty_ = true;
-    }
-    if (config_.fsr_enabled) {
-        if (ImGui::SliderFloat("FSR RCAS Sharpness", &config_.fsr_sharpness, 0.0f, 1.0f)) {
+    if (config_.shader_backend == ShaderBackendMode::None) {
+        if (ImGui::Checkbox("AMD FSR 1.0 Upscaling (EASU + RCAS)", &config_.fsr_enabled)) {
             config_dirty_ = true;
         }
+        if (config_.fsr_enabled) {
+            if (ImGui::SliderFloat("FSR RCAS Sharpness", &config_.fsr_sharpness, 0.0f, 1.0f)) {
+                config_dirty_ = true;
+            }
+        }
+    } else {
+        ImGui::BeginDisabled();
+        bool fsr_off = false;
+        ImGui::Checkbox("AMD FSR 1.0 Upscaling (Auto-disabled with CRT shaders)", &fsr_off);
+        ImGui::EndDisabled();
     }
 
     if (config_.shader_backend == ShaderBackendMode::BuiltinCrt) {
@@ -1446,49 +1474,100 @@ void OverlayUI::tab_shaders() {
     }
 
     if (config_.shader_backend == ShaderBackendMode::Librashader) {
-        ImGui::SeparatorText("librashader Runtime");
-        if (ImGui::Checkbox("Feed 480p Resolution to librashader (Classic TV Presets)", &config_.librashader_feed_480p)) {
-            config_dirty_ = true;
-            renderer_.apply_video_config(config_);
+        ImGui::SeparatorText("Pre-installed librashader Presets");
+        const auto presets = preinstalled_shader_presets();
+        const auto* active_preinstalled = find_preinstalled_shader_preset(config_.librashader_preset_id);
+        const char* preview_name = active_preinstalled
+                                       ? active_preinstalled->display_name.data()
+                                       : "Custom (.slangp)...";
+
+        if (ImGui::BeginCombo("Shader Preset", preview_name)) {
+            for (const auto& p : presets) {
+                const bool selected = (active_preinstalled != nullptr && active_preinstalled->id == p.id);
+                if (ImGui::Selectable(p.display_name.data(), selected)) {
+                    select_preinstalled_librashader_preset(config_, p.id);
+                    config_dirty_ = true;
+                    renderer_.apply_video_config(config_);
+                    renderer_.reload_librashader(config_);
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            const bool is_custom = (active_preinstalled == nullptr);
+            if (ImGui::Selectable("Custom (.slangp)...", is_custom)) {
+                config_.librashader_preset_id.clear();
+                config_dirty_ = true;
+                renderer_.apply_video_config(config_);
+                renderer_.reload_librashader(config_);
+            }
+            ImGui::EndCombo();
         }
+
+        if (active_preinstalled) {
+            ImGui::TextWrapped("%s", active_preinstalled->description.data());
+            if (!pipeline.summary.empty()) {
+                ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "%s", pipeline.summary.c_str());
+            }
+        } else {
+            if (ImGui::Checkbox("Feed 480p Resolution to Custom Preset (Classic TV Shaders)", &config_.librashader_feed_480p)) {
+                config_dirty_ = true;
+                renderer_.apply_video_config(config_);
+            }
+            char preset_buf[512]{};
+            copy_string_to_buf(config_.librashader_preset_path, preset_buf, sizeof(preset_buf));
+            if (ImGui::InputText("Custom Preset (.slangp)", preset_buf, sizeof(preset_buf))) {
+                config_.librashader_preset_path = preset_buf;
+                config_dirty_ = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Browse##preset")) {
+                start_preset_file_picker();
+            }
+            if (ImGui::Button("Reload Custom Preset")) {
+                renderer_.apply_video_config(config_);
+                renderer_.reload_librashader(config_);
+            }
+        }
+
         const auto& lib = renderer_.librashader();
-        ImGui::TextWrapped("Status: %s", lib.status_message().c_str());
-
-        char dll_buf[512]{};
-        copy_string_to_buf(config_.librashader_dll_path, dll_buf, sizeof(dll_buf));
-        if (ImGui::InputText("librashader Library (.so/.dll)", dll_buf, sizeof(dll_buf))) {
-            config_.librashader_dll_path = dll_buf;
-            config_dirty_ = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Browse##lib")) {
-            start_librashader_lib_picker();
-        }
-
-        char preset_buf[512]{};
-        copy_string_to_buf(config_.librashader_preset_path, preset_buf, sizeof(preset_buf));
-        if (ImGui::InputText("Shader Preset (.slangp)", preset_buf, sizeof(preset_buf))) {
-            config_.librashader_preset_path = preset_buf;
-            config_dirty_ = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Browse##preset")) {
-            start_preset_file_picker();
-        }
-
-        if (ImGui::Button("Reload librashader & Preset")) {
-            renderer_.reload_librashader(config_);
+        if (!lib.is_library_loaded()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.30f, 1.0f), "Runtime: %s", lib.status_message().c_str());
+        } else {
+            ImGui::TextDisabled("Runtime: %s", lib.status_message().c_str());
         }
 
         auto& params = renderer_.librashader().params();
         if (!params.empty()) {
             ImGui::SeparatorText("Preset Runtime Parameters");
+            if (ImGui::Button("Reset Preset Parameters")) {
+                config_.librashader_params.clear();
+                config_dirty_ = true;
+                renderer_.reload_librashader(config_);
+            }
             for (auto& p : params) {
                 if (ImGui::SliderFloat(p.description.c_str(), &p.current, p.minimum, p.maximum)) {
                     renderer_.librashader().set_param(p.name, p.current);
                     config_.librashader_params[p.name] = p.current;
                     config_dirty_ = true;
                 }
+            }
+        }
+
+        const ImGuiTreeNodeFlags adv_flags = lib.is_library_loaded() ? 0 : ImGuiTreeNodeFlags_DefaultOpen;
+        if (ImGui::CollapsingHeader("Advanced: librashader Library Path", adv_flags)) {
+            char dll_buf[512]{};
+            copy_string_to_buf(config_.librashader_dll_path, dll_buf, sizeof(dll_buf));
+            if (ImGui::InputText("librashader Library (.so/.dll)", dll_buf, sizeof(dll_buf))) {
+                config_.librashader_dll_path = dll_buf;
+                config_dirty_ = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Browse##lib")) {
+                start_librashader_lib_picker();
+            }
+            if (ImGui::Button("Reload librashader Runtime")) {
+                renderer_.reload_librashader(config_);
             }
         }
     }

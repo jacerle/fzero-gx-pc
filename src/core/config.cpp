@@ -107,6 +107,13 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
             j.value("librashader_dll_path", out_config.librashader_dll_path);
         out_config.librashader_preset_path =
             j.value("librashader_preset_path", out_config.librashader_preset_path);
+        if (j.contains("librashader_preset_id")) {
+            out_config.librashader_preset_id =
+                j.value("librashader_preset_id", out_config.librashader_preset_id);
+        } else if (!out_config.librashader_preset_path.empty()) {
+            // Preserve legacy configs that specified a custom .slangp path.
+            out_config.librashader_preset_id.clear();
+        }
         out_config.librashader_feed_480p =
             j.value("librashader_feed_480p", out_config.librashader_feed_480p);
 
@@ -237,6 +244,7 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
             {"window_height", config.window_height},
             {"shader_backend", static_cast<int>(config.shader_backend)},
             {"librashader_dll_path", config.librashader_dll_path},
+            {"librashader_preset_id", config.librashader_preset_id},
             {"librashader_preset_path", config.librashader_preset_path},
             {"librashader_feed_480p", config.librashader_feed_480p},
             {"librashader_params", config.librashader_params},
