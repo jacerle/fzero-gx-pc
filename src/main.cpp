@@ -602,6 +602,20 @@ int main(int argc, char* argv[]) {
     bool boot_on_start = false;
     bool allow_auto_boot = true;
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            std::cout
+                << "Usage: fzero-gx-pc [options]\n"
+                << "  -h, --help                                   Show this help and exit\n"
+                << "  --headless-smoke                             Run headless subsystem smoke check\n"
+                << "  --headless-boot [rom] [frames] [flags...]    Boot game headlessly\n"
+                << "      --auto-advance                           Inject menu/race auto-advance inputs\n"
+                << "      --dump-gx-frame <N>                      Dump GX commands on frame N\n"
+                << "      --card-dir <dir>                         Override memory card directory\n"
+                << "  --inspect-asset <rom> <fst_path>             Inspect a disc FST asset\n"
+                << "  --boot                                       Auto-boot immediately on GUI start\n"
+                << "  --no-auto-boot                               Disable auto-boot on GUI start\n";
+            return 0;
+        }
         if (std::strcmp(argv[i], "--headless-smoke") == 0) {
             return run_headless_smoke();
         }

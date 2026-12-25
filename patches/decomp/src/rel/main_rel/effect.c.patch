@@ -1,0 +1,11 @@
+--- a/src/rel/main_rel/effect.c
++++ b/src/rel/main_rel/effect.c
+@@ -1727,6 +1727,8 @@
+     mathutil_mtxA_set_3x3_identity();
+     model_scale = effect->scale / entity->radius;
+     mathutil_mtxA_scale_uniform(model_scale * t);
++    /* fzgx-pc: retail left `unset` uninitialized; populate view-space translation like effect_draw_rstart_e3scn_ptcl. */
++    psvec_set(&unset, mathutilData->mtxA[2][3], mathutilData->mtxA[1][3], mathutilData->mtxA[0][3]);
+     unset_x = unset_ptr->x;
+     unset_y = unset_ptr->y;
+     unset_z = unset_ptr->z;

@@ -4,22 +4,35 @@
  * their decomp names exactly as game TUs include them.
  */
 
+#include "dol/av_model.h"
+#include "dol/av_model_archive.h"
 #include "dolphin/hw_regs.h"
 #include "dolphin/os/OSFastCast.h"
 #include "fpscr.h"
 #include "fpscr_floorf.h"
 #include "fpscr_trunc.h"
 #include "fzgx_port/dolphin_sdk.h"
+#include "game/effect.h"
+#include "game/scene_models.h"
+#include "game/scene_work.h"
 #include "game/vec3.h"
 #include "gqr.h"
+#include "mathutil.h"
+#include "mathutil_lc.h"
 #include "mathutil_mtxA_translate_col.h"
 #include "mathutil_vec_cross_prod.h"
 #include "mathutil_vec_distance_sq.h"
 #include "psvec.h"
 #include "psvec_quant.h"
+#include "rel/main_rel/ord_tbl_api.h"
 
 #include <assert.h>
+#include <math.h>
 #include <string.h>
+
+extern void effect_draw_rstart_e3scn_ring(EffectObject *effect);
+extern MathutilData *av_system_mathutil_data;
+extern SceneWork *game_scene_work;
 
 void fzgx_test_decomp_layer(void);
 
@@ -101,9 +114,125 @@ static void test_quantized_kernels(void) {
     assert(d_buf[8] == 27 && d_buf[9] == 255); /* a5, c3 */
 }
 
+static void test_ord_tbl_bounds_and_nan(void) {
+    SceneWork *saved_work = game_scene_work;
+    SceneWork work;
+    OrdTblNode entries[64];
+    OrdTblNode *e;
+    Vec3 nan_pos = {NAN, NAN, NAN};
+    Vec3 inf_pos = {INFINITY, -INFINITY, INFINITY};
+
+    memset(&work, 0, sizeof(work));
+    game_scene_work = &work;
+    ord_tbl_init(entries, 64, 0.0f, 1.0f, 100.0f);
+
+    /* Identity mtxA in locked cache */
+    memset((void *)LC_BASE, 0, sizeof(MathutilData));
+    mathutilData->mtxA[0][0] = 1.0f;
+    mathutilData->mtxA[1][1] = 1.0f;
+    mathutilData->mtxA[2][2] = 1.0f;
+
+    e = ord_tbl_get_entry_for_z(NAN);
+    assert(e >= entries && e < entries + 64);
+    e = ord_tbl_get_entry_for_z(INFINITY);
+    assert(e >= entries && e < entries + 64);
+    e = ord_tbl_get_entry_for_z(-INFINITY);
+    assert(e >= entries && e < entries + 64);
+
+    e = ord_tbl_get_entry_for_pos(&nan_pos);
+    assert(e >= entries && e < entries + 64);
+    e = ord_tbl_get_entry_for_pos(&inf_pos);
+    assert(e >= entries && e < entries + 64);
+
+    e = ord_tbl_get_entry(-1);
+    assert(e >= entries && e < entries + 64);
+    e = ord_tbl_get_entry(1000);
+    assert(e >= entries && e < entries + 64);
+
+    game_scene_work = saved_work;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void poison_stack_with_huge_floats(void) {
+    /* 0xFB8A03B4 is the lower 32 bits of a typical x86-64 address (~ -1.43e36f).
+     * Squaring it overflows f32 to +Inf, so (t - 2*scale) / t becomes Inf/Inf = NaN. */
+    volatile u32 buf[64];
+    for (size_t i = 0; i < 64; ++i) {
+        buf[i] = 0xFB8A03B4u;
+    }
+    (void)buf;
+}
+
+static void test_rstart_e3scn_ring_poisoned_stack(void) {
+    SceneWork *saved_work = game_scene_work;
+    MathutilData *saved_math = av_system_mathutil_data;
+    AvModelArchive *saved_models = effect_models;
+
+    SceneWork work;
+    OrdTblNode entries[64];
+    u8 node_pool[4096];
+    AvModel model;
+    AvModelEntry archive_entries[16];
+    AvModelArchive archive;
+    EffectObject eff;
+
+    memset(&work, 0, sizeof(work));
+    memset(&model, 0, sizeof(model));
+    memset(archive_entries, 0, sizeof(archive_entries));
+    memset(&archive, 0, sizeof(archive));
+    memset(&eff, 0, sizeof(eff));
+    memset((void *)LC_BASE, 0, sizeof(MathutilData));
+
+    game_scene_work = &work;
+    av_system_mathutil_data = mathutilData;
+    ord_tbl_init(entries, 64, 0.0f, 1.0f, 100.0f);
+    ord_tbl_init_buffer(node_pool, (u32)sizeof(node_pool));
+
+    /* Identity view matrix B; effect positioned at z = -10 in front of camera. */
+    mathutilData->mtxB[0][0] = 1.0f;
+    mathutilData->mtxB[1][1] = 1.0f;
+    mathutilData->mtxB[2][2] = 1.0f;
+
+    model.radius = 1.0f;
+    archive.count = 16;
+    archive.entries = archive_entries;
+    archive_entries[14].model = &model;
+    effect_models = &archive;
+
+    eff.model = &model;
+    eff.scale = 1.5f;
+    eff.pos.x = 0.0f;
+    eff.pos.y = 0.0f;
+    eff.pos.z = -10.0f;
+    eff.color.x = 1.0f;
+    eff.color.y = 1.0f;
+    eff.color.z = 1.0f;
+
+    poison_stack_with_huge_floats();
+    effect_draw_rstart_e3scn_ring(&eff);
+
+    /* A node must have been queued into a valid bucket, mtxA must remain finite,
+     * and the billboard must be pulled closer to the camera along Z (from -10 toward 0). */
+    assert(work.currSize < (u32)sizeof(node_pool));
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            assert(isfinite(mathutilData->mtxA[r][c]));
+        }
+    }
+    assert(mathutilData->mtxA[2][3] > -10.0f && mathutilData->mtxA[2][3] < 0.0f);
+
+    effect_models = saved_models;
+    av_system_mathutil_data = saved_math;
+    game_scene_work = saved_work;
+}
+
 void fzgx_test_decomp_layer(void) {
     test_intrinsics();
     test_fp_conversions();
     test_vector_kernels();
     test_quantized_kernels();
+    test_ord_tbl_bounds_and_nan();
+    test_rstart_e3scn_ring_poisoned_stack();
 }

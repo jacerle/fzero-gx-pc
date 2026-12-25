@@ -382,6 +382,7 @@ else()
         "$<$<COMPILE_LANGUAGE:C>:-fno-strict-aliasing>"
         "$<$<COMPILE_LANGUAGE:C>:-fno-common>"
         "$<$<COMPILE_LANGUAGE:C>:-fno-math-errno>"
+        "$<$<COMPILE_LANGUAGE:C>:-ftrivial-auto-var-init=zero>"
         "$<$<COMPILE_LANGUAGE:C>:${FZGX_DECOMP_GNU_ERROR_FLAGS}>"
     )
 

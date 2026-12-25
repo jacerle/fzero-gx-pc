@@ -8,6 +8,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Patch single-threaded busy-waits on interrupt/AX/VI callback flags with `OSGetTick()` timeouts (e.g. `sound_wait_callback()`) to invoke or pump the callback synchronously instead of spinning into timeout/restart paths.
 - Keep paired display-mode queries in lockstep (e.g. `screen_is_wide()` and `screen_get_mode()` in `prog.c.patch`) so widescreen UI placement and `SPRITE_WIDE_ANCHOR` scaling agree.
 - Preserve signed integer types when adding div-by-zero guards to decomp expressions (e.g. `s32 rc` for `-960 / rc` in `sasnd_voice.c.patch`) so negative numerators stay signed, and return `""` instead of `NULL` from string helpers passed to `sprintf("%s...")` to match PowerPC/MSL instead of glibc's `"(null)"`.
+- Guard floating-point-to-integer array indices (such as `ord_tbl.c` depth buckets) with `!(v >= 0.0f)` and upper-bound checks before casting to `s32`, because `NaN`/`Inf` casts to `INT32_MIN` on x86-64 and bypasses upper-bound-only clamps.
 
 ## Native Dolphin SDK (`src/sdk/`) & GX Bridge (`src/video/`)
 - Match upstream signatures from `/home/erlend/Projects/fzero-gx-decomp/include/dolphin/` and `include/dol/` directly; add declarations to `include/fzgx_port/dolphin_sdk.h` only when upstream omits them.

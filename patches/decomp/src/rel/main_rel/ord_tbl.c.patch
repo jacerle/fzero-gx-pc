@@ -1,0 +1,53 @@
+--- a/src/rel/main_rel/ord_tbl.c
++++ b/src/rel/main_rel/ord_tbl.c
+@@ -69,12 +69,15 @@
+     OrdTblNode *entry;
+ 
+     depth = -z + game_scene_work->depthOffset - game_scene_work->minDepth;
+-    if (depth < 0.0f) {
++    /* fzgx-pc: guard NaN/Inf depths before float-to-int conversion so entries[index] never OOBs. */
++    if (!(depth >= 0.0f)) {
+         index = 0;
+     } else {
+-        index = game_scene_work->maxEntries * depth / (depth + game_scene_work->depthRange);
+-        if (index >= game_scene_work->maxEntries) {
++        f32 scaled = game_scene_work->maxEntries * depth / (depth + game_scene_work->depthRange);
++        if (!(scaled >= 0.0f) || scaled >= (f32)game_scene_work->maxEntries) {
+             index = game_scene_work->maxEntries - 1;
++        } else {
++            index = (s32)scaled;
+         }
+     }
+ 
+@@ -92,6 +95,12 @@
+ OrdTblNode *ord_tbl_get_entry(s32 index) {
+     OrdTblNode *entry;
+ 
++    if (index < 0) {
++        index = 0;
++    } else if (index >= game_scene_work->maxEntries) {
++        index = game_scene_work->maxEntries - 1;
++    }
++
+     entry = &game_scene_work->entries[index];
+     if (game_scene_work->lastEntry > entry) {
+         game_scene_work->lastEntry = entry;
+@@ -122,12 +131,15 @@
+     z = posView.z;
+     depth = mathutil_sqrt(mathutil_sum_of_sq_3(x, y, z)) + game_scene_work->depthOffset - minDepth;
+ 
+-    if (depth < 0.0f) {
++    /* fzgx-pc: guard NaN/Inf depths before float-to-int conversion so entries[index] never OOBs. */
++    if (!(depth >= 0.0f)) {
+         index = 0;
+     } else {
+-        index = game_scene_work->maxEntries * depth / (depth + game_scene_work->depthRange);
+-        if (index >= game_scene_work->maxEntries) {
++        f32 scaled = game_scene_work->maxEntries * depth / (depth + game_scene_work->depthRange);
++        if (!(scaled >= 0.0f) || scaled >= (f32)game_scene_work->maxEntries) {
+             index = game_scene_work->maxEntries - 1;
++        } else {
++            index = (s32)scaled;
+         }
+     }
+ 
