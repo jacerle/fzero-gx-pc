@@ -5,7 +5,15 @@
  */
 
 #include "fzgx_port/dolphin_sdk.h"
+#include "fzgx_port/ppc_state.h"
 #include "sdk/sdk_internal.h"
+
+#include <dol/ai.h>
+#include <dol/lg.h>
+#include <dolphin/dsp.h>
+#include <dolphin/exi.h>
+#include <dolphin/os.h>
+#include <dolphin/si.h>
 
 #include <assert.h>
 #include <string.h>
@@ -232,12 +240,178 @@ static void test_arc(void) {
     assert(ARCChangeDir(&handle, "inner.bin") == 0);
 }
 
+static int s_ar_cb_count;
+static uintptr_t s_arq_last_req;
+
+static void on_ar_dma(void) {
+    s_ar_cb_count++;
+}
+
+static void on_arq_done(uintptr_t req) {
+    s_arq_last_req = req;
+}
+
+static void test_ar_arq(void) {
+    u32 stack[8];
+    u32 base;
+    u32 blk0;
+    u32 blk1;
+    u32 freed = 0;
+    u8 src[64];
+    u8 dst[64];
+    ARQRequest req;
+
+    fzgx_sdk_reset_runtime();
+    fzgx_ar_reset();
+    s_ar_cb_count = 0;
+    s_arq_last_req = 0;
+
+    base = ARInit(stack, 8);
+    assert(base == ARGetBaseAddress());
+    assert(ARGetSize() == 16u * 1024u * 1024u);
+
+    blk0 = ARAlloc(0x1000u);
+    blk1 = ARAlloc(0x2000u);
+    assert(blk0 == base && blk1 == base + 0x1000u);
+    assert(ARFree(&freed) == base + 0x1000u && freed == 0x2000u);
+
+    for (u32 i = 0; i < sizeof(src); i++) {
+        src[i] = (u8)(i ^ 0xA5u);
+    }
+    memset(dst, 0, sizeof(dst));
+
+    assert(ARRegisterDMACallback(on_ar_dma) == NULL);
+    ARStartDMA(0, (uintptr_t)src, blk0, sizeof(src));
+    assert(ARGetDMAStatus() == 0u); /* pumps deferred completion */
+    assert(s_ar_cb_count == 1);
+
+    ARStartDMA(1, (uintptr_t)dst, blk0, sizeof(dst));
+    assert(ARGetDMAStatus() == 0u);
+    assert(s_ar_cb_count == 2);
+    assert(memcmp(src, dst, sizeof(src)) == 0);
+
+    ARQInit();
+    ARQSetChunkSize(100);
+    assert(ARQGetChunkSize() == 128u);
+    memset(dst, 0, sizeof(dst));
+    ARQPostRequest(&req, 1, 1, 0, blk0, (uintptr_t)dst, sizeof(dst), on_arq_done);
+    ARQFlushQueue();
+    assert(s_arq_last_req == (uintptr_t)&req);
+    assert(memcmp(src, dst, sizeof(src)) == 0);
+}
+
+static void test_os_thread_cache(void) {
+    OSMutex mtx;
+    OSCond cond;
+    OSMessageQueue mq;
+    OSMessage msgs[4];
+    OSMessage out = NULL;
+    u8 a[64];
+    u8 b[64];
+
+    __OSThreadInit();
+    assert(OSGetCurrentThread() != NULL);
+
+    OSInitMutex(&mtx);
+    assert(OSTryLockMutex(&mtx));
+    OSLockMutex(&mtx);
+    assert(mtx.count == 2);
+    OSUnlockMutex(&mtx);
+    OSUnlockMutex(&mtx);
+    assert(mtx.count == 0 && mtx.thread == NULL);
+
+    OSInitCond(&cond);
+    OSSignalCond(&cond);
+
+    OSInitMessageQueue(&mq, msgs, 4);
+    assert(OSSendMessage(&mq, (OSMessage)(uintptr_t)1, 0));
+    assert(OSSendMessage(&mq, (OSMessage)(uintptr_t)2, 0));
+    assert(OSJamMessage(&mq, (OSMessage)(uintptr_t)99, 0));
+    assert(OSReceiveMessage(&mq, &out, 0) && out == (OSMessage)(uintptr_t)99);
+    assert(OSReceiveMessage(&mq, &out, 0) && out == (OSMessage)(uintptr_t)1);
+    assert(OSReceiveMessage(&mq, &out, 0) && out == (OSMessage)(uintptr_t)2);
+    assert(!OSReceiveMessage(&mq, &out, 0));
+
+    for (u32 i = 0; i < sizeof(a); i++) {
+        a[i] = (u8)(0x30u + i);
+    }
+    memset(b, 0, sizeof(b));
+    LCLoadBlocks(b, a, 2);
+    assert(memcmp(a, b, sizeof(a)) == 0);
+    assert(LCQueueWait(0) == 0u);
+
+    fzgx_gqr[4] = 0x11111111u;
+    fzgx_gqr[5] = 0x22222222u;
+    fzgx_gqr[6] = 0x44444444u;
+    fzgx_gqr[7] = 0x88888888u;
+    assert(password_get_console_hash() == 0xFFFFFFFFu);
+}
+
+static void test_ai_dsp_exi_si_lg(void) {
+    LGHandle wheel = NULL;
+    LGStatus st;
+
+    AIInit(NULL);
+    AIInitDMA(0x1000u, 256u);
+    AIStartDMA();
+    assert(AIGetDMALength() == 256u);
+    AIStopDMA();
+
+    DSPInit();
+    assert(DSPCheckInit() == TRUE);
+    assert(DSPCheckMailToDSP() == 0u);
+
+    EXIInit();
+    assert(!EXIProbe(0));
+
+    SIInit();
+    assert(SIGetType(0) == SI_GC_CONTROLLER);
+    assert(SIGetType(1) == SI_ERROR_NO_RESPONSE);
+
+    LGInit();
+    assert(LGOpen(0, &wheel) == LG_ERR_NO_CONTROLLER);
+    assert(wheel == LG_INVALID_HANDLE);
+    assert(LGRead(&st) == LG_ERR_NO_CONTROLLER);
+    LGExit();
+}
+
+static int s_rel_prolog_calls;
+static int s_rel_epilog_calls;
+
+static void dummy_rel_prolog(void) {
+    s_rel_prolog_calls++;
+}
+
+static void dummy_rel_epilog(void) {
+    s_rel_epilog_calls++;
+}
+
+static void test_rel_registry(void) {
+    const FzgxRelEntry *e;
+    fzgx_rel_reset();
+    s_rel_prolog_calls = 0;
+    s_rel_epilog_calls = 0;
+
+    assert(fzgx_rel_register("fz.title.rel", dummy_rel_prolog, dummy_rel_epilog, NULL));
+    e = fzgx_rel_find("/rel/FZ.TITLE.REL");
+    assert(e != NULL && e->prolog == dummy_rel_prolog && e->epilog == dummy_rel_epilog);
+    e->prolog();
+    e->epilog();
+    assert(s_rel_prolog_calls == 1 && s_rel_epilog_calls == 1);
+    assert(fzgx_rel_find("fz.missing.rel") == NULL);
+    fzgx_rel_reset();
+}
+
 void fzgx_test_native_sdk(void) {
     test_os();
     test_dvd();
     test_vi();
     test_pad();
     test_arc();
+    test_ar_arq();
+    test_os_thread_cache();
+    test_ai_dsp_exi_si_lg();
+    test_rel_registry();
 }
 
 static int s_stale_reads;

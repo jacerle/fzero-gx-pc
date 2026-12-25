@@ -344,10 +344,14 @@ else()
     )
 endif()
 
-# Native Dolphin SDK replacement (OS / DVD / VI / PAD / CARD) over platform_api.h.
+# Native Dolphin SDK replacement (OS / DVD / VI / PAD / CARD / AR / AI / DSP / EXI / SI / LG / REL)
 add_library(fzgx_sdk STATIC
     src/sdk/sdk_runtime.c
     src/sdk/os.c
+    src/sdk/os_thread.c
+    src/sdk/ar.c
+    src/sdk/ai_dsp_exi_si.c
+    src/sdk/rel_registry.c
     src/sdk/dvd.c
     src/sdk/vi.c
     src/sdk/pad.c

@@ -29,4 +29,24 @@ BOOL fzgx_sdk_interrupts_enabled(void);
 /* Sets the flag and returns the previous value; re-enabling pumps pending completions. */
 BOOL fzgx_sdk_set_interrupts_enabled(BOOL enabled);
 
+/* Resets host ARAM / ARQ state (for tests and cold boots). */
+void fzgx_ar_reset(void);
+
+/* Static .rel module registry (src/sdk/rel_registry.c). */
+typedef void (*FzgxRelFn)(void);
+
+typedef struct FzgxRelEntry {
+    const char *name;
+    FzgxRelFn prolog;
+    FzgxRelFn epilog;
+    FzgxRelFn unresolved;
+} FzgxRelEntry;
+
+void fzgx_rel_reset(void);
+BOOL fzgx_rel_register(const char *name, FzgxRelFn prolog, FzgxRelFn epilog, FzgxRelFn unresolved);
+const FzgxRelEntry *fzgx_rel_find(const char *path);
+
+/* OS low-memory globals defined in src/sdk/ppc_state.c. */
+extern void *__OSStringTable;
+
 #endif /* FZGX_SDK_INTERNAL_H */

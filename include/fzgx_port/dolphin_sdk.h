@@ -12,9 +12,11 @@
 
 #include "fzgx_port/mwcc_shim.h"
 
+#include <dolphin/ar.h>
 #include <dolphin/arc.h>
 #include <dolphin/card.h>
 #include <dolphin/dvd.h>
+#include <dolphin/os/OSThread.h>
 #include <dolphin/os/OSTime.h>
 #include <dolphin/pad.h>
 #include <dolphin/vi.h>
@@ -48,6 +50,48 @@ BOOL OSDisableInterrupts(void);
 BOOL OSEnableInterrupts(void);
 BOOL OSRestoreInterrupts(BOOL level);
 void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime *td);
+u32 password_get_console_hash(void);
+
+typedef struct OSCond {
+    OSThreadQueue queue;
+} OSCond;
+
+typedef void *OSMessage;
+
+typedef struct OSMessageQueue {
+    OSThreadQueue queueSend;
+    OSThreadQueue queueReceive;
+    OSMessage *msgArray;
+    s32 msgCount;
+    s32 firstIndex;
+    s32 usedCount;
+} OSMessageQueue;
+
+void OSInitMutex(OSMutex *mutex);
+void OSLockMutex(OSMutex *mutex);
+void OSUnlockMutex(OSMutex *mutex);
+BOOL OSTryLockMutex(OSMutex *mutex);
+void OSInitCond(OSCond *cond);
+void OSWaitCond(OSCond *cond, OSMutex *mutex);
+void OSSignalCond(OSCond *cond);
+void OSInitMessageQueue(OSMessageQueue *mq, OSMessage *msgArray, s32 msgCount);
+BOOL OSSendMessage(OSMessageQueue *mq, OSMessage msg, s32 flags);
+BOOL OSReceiveMessage(OSMessageQueue *mq, OSMessage *msg, s32 flags);
+BOOL OSJamMessage(OSMessageQueue *mq, OSMessage msg, s32 flags);
+u32 LCQueueWait(u32 len);
+
+/* ---------------------------------------------------------------- AR / ARQ */
+
+u32 ARGetBaseAddress(void);
+u32 ARGetSize(void);
+void ARQFlushQueue(void);
+
+/* ---------------------------------------------------------------- AI */
+
+u32 AIGetDMAStartAddr(void);
+u32 AIGetDMALength(void);
+u32 AIGetDMABytesLeft(void);
+BOOL AIGetDMAEnableFlag(void);
 
 /* ---------------------------------------------------------------- DVD */
 
