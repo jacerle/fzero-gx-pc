@@ -74,12 +74,16 @@ bool fzgx_card_write_data(int32_t slot, const uint8_t key[FZGX_CARD_DENTRY_SIZE]
 bool fzgx_card_delete_file(int32_t slot, const uint8_t key[FZGX_CARD_DENTRY_SIZE]);
 
 /* --- GX / Graphics Command Boundary --- */
+void fzgx_gx_reset_state(void);
 void fzgx_gx_begin_frame(uint32_t internal_width, uint32_t internal_height, float aspect_ratio);
 void fzgx_gx_end_frame(void);
 void fzgx_gx_fifo_u8(uint8_t v);
 void fzgx_gx_fifo_u16(uint16_t v);
 void fzgx_gx_fifo_u32(uint32_t v);
 void fzgx_gx_fifo_f32(float v);
+void fzgx_gx_flush_fifo(void);
+void fzgx_gx_submit_display_list(const void* data, uint32_t size);
+void fzgx_gx_bind_texture(uint32_t tex_map, int32_t tex_id);
 void fzgx_gx_set_projection(const float row_major_4x4[16], bool is_ortho);
 void fzgx_gx_load_pos_mtx(uint32_t slot, const float row_major_3x4[12]);
 void fzgx_gx_set_current_mtx(uint32_t slot);

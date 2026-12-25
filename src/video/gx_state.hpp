@@ -284,20 +284,67 @@ public:
     uint64_t frames_ended() const;
     size_t last_fifo_bytes() const;
 
+    // Decoded hardware-state snapshot (for unit tests and renderer inspection).
+    struct DecodedState {
+        std::array<float, 16> proj_mtx{};
+        bool is_ortho{false};
+        std::array<float, 12> current_pos_mtx{};
+        uint32_t current_mtx{0};
+        uint32_t vtx_desc_mask{0};
+        uint32_t cp_vcd_lo{0};
+        uint32_t cp_vcd_hi{0};
+        GxCullMode cull{GxCullMode::Back};
+        GxBlendMode blend{GxBlendMode::Opaque};
+        bool depth_test{true};
+        bool depth_write{true};
+        GxCompare depth_func{GxCompare::LEqual};
+        std::array<float, 4> mat_color{};
+        std::array<float, 4> ambient_color{};
+        std::array<float, 4> copy_clear_rgba{0.0f, 0.0f, 0.0f, 1.0f};
+        uint32_t copy_clear_z{0x00FFFFFFu};
+        std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+        std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
+        std::array<int32_t, 4> bound_tex{-1, -1, -1, -1};
+        GxTevConfig tev{};
+    };
+    DecodedState decoded_state() const;
+
 private:
     void compute_mvp_and_mv(std::array<float, 16>& out_mvp,
                             std::array<float, 16>& out_mv,
                             std::array<float, 16>& out_nrm) const;
     void emit_draw(uint32_t first_index, uint32_t index_count, bool has_vtx_color, bool env_map_uv1);
     void apply_bp_register(uint32_t reg_val);
+    void apply_cp_register(uint8_t cp_reg, uint32_t val);
     void apply_xf_register(uint16_t addr, uint32_t val);
+    void rebuild_vtx_desc_mask();
+    void rebuild_proj_from_xf();
 
     mutable std::mutex mu_;
 
     std::array<std::array<float, 12>, 10> pos_mtx_{};
     uint32_t current_mtx_{0};
     std::array<float, 16> proj_mtx_{};
+    std::array<float, 6> xf_proj_params_{1.0f, 0.0f, 1.0f, 0.0f, -1.0f, -2.0f};
     bool is_ortho_{false};
+
+    // CP register state
+    uint32_t cp_vcd_lo_{0};
+    uint32_t cp_vcd_hi_{0};
+    std::array<uint32_t, 8> cp_vat_a_{};
+    std::array<uint32_t, 8> cp_vat_b_{};
+    std::array<uint32_t, 8> cp_vat_c_{};
+    std::array<uint32_t, 16> cp_array_base_{};
+    std::array<uint32_t, 16> cp_array_stride_{};
+
+    // Viewport, scissor & clear state decoded from XF/BP
+    std::array<float, 6> xf_viewport_raw_{320.0f, -240.0f, 16777215.0f, 662.0f, 582.0f, 16777215.0f};
+    std::array<float, 6> viewport_{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    std::array<uint32_t, 4> scissor_{0u, 0u, 640u, 480u};
+    int32_t scissor_offset_x_{0};
+    int32_t scissor_offset_y_{0};
+    std::array<float, 4> copy_clear_rgba_{0.0f, 0.0f, 0.0f, 1.0f};
+    uint32_t copy_clear_z_{0x00FFFFFFu};
 
     uint32_t vtx_desc_mask_{(1u << 9) | (1u << 10) | (1u << 11) | (1u << 13)};
     bool use_vtxfmt1_{false};

@@ -131,6 +131,20 @@ typedef struct _GXRenderModeObj GXRenderModeObj;
 void VIConfigure(const GXRenderModeObj *rm);
 void *VIGetNextFrameBuffer(void);
 
+/* ---------------------------------------------------------------- GX */
+/* Declarations omitted from upstream dolphin/gx/ headers but implemented in src/sdk/gx_host.c. */
+
+extern GXRenderModeObj GXNtsc480IntDf;
+extern GXRenderModeObj GXNtsc480Int;
+extern GXRenderModeObj GXNtsc480Prog;
+extern GXRenderModeObj GXMpal480IntDf;
+extern GXRenderModeObj GXPal528IntDf;
+extern GXRenderModeObj GXEurgb60Hz480IntDf;
+
+void GXAdjustForOverscan(const GXRenderModeObj *rmin, GXRenderModeObj *rmout, u16 hor, u16 ver);
+void GXSetCopyFilter(u8 aa, const u8 sample_pattern[12][2], u8 vf, const u8 vfilter[7]);
+void GXCallDisplayList(void *list, u32 nbytes);
+
 /* ---------------------------------------------------------------- PAD */
 
 #define PAD_MAX_CONTROLLERS 4

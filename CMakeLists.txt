@@ -353,7 +353,7 @@ else()
     )
 endif()
 
-# Native Dolphin SDK replacement (OS / DVD / VI / PAD / CARD / AR / AI / DSP / EXI / SI / LG / REL)
+# Native Dolphin SDK replacement (OS / DVD / VI / PAD / CARD / AR / AI / DSP / EXI / SI / LG / REL / GX)
 add_library(fzgx_sdk STATIC
     src/sdk/sdk_runtime.c
     src/sdk/os.c
@@ -366,6 +366,7 @@ add_library(fzgx_sdk STATIC
     src/sdk/pad.c
     src/sdk/card.c
     src/sdk/ppc_state.c
+    src/sdk/gx_host.c
 )
 target_link_libraries(fzgx_sdk PUBLIC fzgx_decomp_env fzgx_core)
 fzgx_apply_warnings(fzgx_sdk)
@@ -488,6 +489,7 @@ if(BUILD_TESTING)
         tests/test_sdk.c
         tests/test_sdk_card.c
         tests/test_decomp_layer.c
+        tests/test_gx_host.c
     )
     target_link_libraries(fzgx_tests PRIVATE fzgx_core fzgx_boot)
     fzgx_apply_warnings(fzgx_tests)

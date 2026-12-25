@@ -415,7 +415,22 @@ void GxStateProcessor::reset_state() {
     }
     current_mtx_ = 0;
     proj_mtx_ = gx_make_perspective_mtx(50.0f, 4.0f / 3.0f, 0.2f, 2000.0f);
+    xf_proj_params_ = {proj_mtx_[0], proj_mtx_[2], proj_mtx_[5], proj_mtx_[6], proj_mtx_[10], proj_mtx_[11]};
     is_ortho_ = false;
+    cp_vcd_lo_ = 0;
+    cp_vcd_hi_ = 0;
+    cp_vat_a_.fill(0);
+    cp_vat_b_.fill(0);
+    cp_vat_c_.fill(0);
+    cp_array_base_.fill(0);
+    cp_array_stride_.fill(0);
+    xf_viewport_raw_ = {320.0f, -240.0f, 16777215.0f, 662.0f, 582.0f, 16777215.0f};
+    viewport_ = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    scissor_ = {0u, 0u, 640u, 480u};
+    scissor_offset_x_ = 0;
+    scissor_offset_y_ = 0;
+    copy_clear_rgba_ = {0.0f, 0.0f, 0.0f, 1.0f};
+    copy_clear_z_ = 0x00FFFFFFu;
     vtx_desc_mask_ = (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13);
     use_vtxfmt1_ = false;
     cull_ = GxCullMode::Back;
@@ -748,19 +763,135 @@ void GxStateProcessor::flush_fifo_commands() {
     submit_fifo_bytes(buf, nullptr);
 }
 
+void GxStateProcessor::rebuild_vtx_desc_mask() {
+    uint32_t mask = 0;
+    // Matrix indices (bits 0..8, 1 bit each in VCD_LO)
+    for (uint32_t a = 0; a <= 8; ++a) {
+        if ((cp_vcd_lo_ >> a) & 1u) {
+            mask |= (1u << a);
+        }
+    }
+    // POS (bits 9..10), NRM (bits 11..12), CLR0 (bits 13..14), CLR1 (bits 15..16)
+    if ((cp_vcd_lo_ >> 9) & 3u) mask |= (1u << 9);
+    if ((cp_vcd_lo_ >> 11) & 3u) mask |= (1u << 10);
+    if ((cp_vcd_lo_ >> 13) & 3u) mask |= (1u << 11);
+    if ((cp_vcd_lo_ >> 15) & 3u) mask |= (1u << 12);
+    // TEX0..7 (2 bits each in VCD_HI)
+    for (uint32_t t = 0; t < 8; ++t) {
+        if ((cp_vcd_hi_ >> (t * 2u)) & 3u) {
+            mask |= (1u << (13u + t));
+        }
+    }
+    vtx_desc_mask_ = mask;
+}
+
+void GxStateProcessor::rebuild_proj_from_xf() {
+    proj_mtx_.fill(0.0f);
+    proj_mtx_[0] = xf_proj_params_[0];
+    proj_mtx_[5] = xf_proj_params_[2];
+    proj_mtx_[10] = xf_proj_params_[4];
+    proj_mtx_[11] = xf_proj_params_[5];
+    if (is_ortho_) {
+        proj_mtx_[3] = xf_proj_params_[1];
+        proj_mtx_[7] = xf_proj_params_[3];
+        proj_mtx_[15] = 1.0f;
+    } else {
+        proj_mtx_[2] = xf_proj_params_[1];
+        proj_mtx_[6] = xf_proj_params_[3];
+        proj_mtx_[14] = -1.0f;
+    }
+}
+
+void GxStateProcessor::apply_cp_register(uint8_t cp_reg, uint32_t val) {
+    const uint8_t group = cp_reg & 0xF0u;
+    const uint8_t idx = cp_reg & 0x0Fu;
+    if (group == 0x30u) { // GX_CP_REG_MTXIDXA
+        const uint32_t slot = (val & 0x3Fu) / 3u;
+        if (slot < pos_mtx_.size()) {
+            current_mtx_ = slot;
+        }
+    } else if (group == 0x50u) { // GX_CP_REG_VCD_LO
+        cp_vcd_lo_ = val;
+        rebuild_vtx_desc_mask();
+    } else if (group == 0x60u) { // GX_CP_REG_VCD_HI
+        cp_vcd_hi_ = val;
+        rebuild_vtx_desc_mask();
+    } else if (group == 0x70u && idx < 8u) { // GX_CP_REG_VAT_GRP0
+        cp_vat_a_[idx] = val;
+    } else if (group == 0x80u && idx < 8u) { // GX_CP_REG_VAT_GRP1
+        cp_vat_b_[idx] = val;
+    } else if (group == 0x90u && idx < 8u) { // GX_CP_REG_VAT_GRP2
+        cp_vat_c_[idx] = val;
+    } else if (group == 0xA0u) { // GX_CP_REG_ARRAYBASE
+        cp_array_base_[idx] = val;
+    } else if (group == 0xB0u) { // GX_CP_REG_ARRAYSTRIDE
+        cp_array_stride_[idx] = val;
+    }
+}
+
 void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
     const uint8_t reg_id = static_cast<uint8_t>((reg_val >> 24) & 0xFFu);
-    if (reg_id == 0xF2u) { // GX_BP_REG_FOGCOLOR
-        tev_.fog_color[0] = static_cast<float>((reg_val >> 16) & 0xFFu) / 255.0f;
-        tev_.fog_color[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
-        tev_.fog_color[2] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
-        tev_.fog_color[3] = 1.0f;
-    } else if (reg_id == 0xF3u) { // GX_BP_REG_ALPHACOMPARE
-        tev_.alpha_ref0 = static_cast<float>(reg_val & 0xFFu) / 255.0f;
-        tev_.alpha_ref1 = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
-        tev_.alpha_comp0 = static_cast<GxCompare>((reg_val >> 16) & 7u);
-        tev_.alpha_comp1 = static_cast<GxCompare>((reg_val >> 19) & 7u);
-        tev_.alpha_op = static_cast<GxAlphaOp>((reg_val >> 22) & 3u);
+    if (reg_id == 0x00u) { // GX_BP_REG_GENMODE
+        const uint32_t num_tev = ((reg_val >> 10) & 0xFu) + 1u;
+        tev_.num_stages = std::clamp<uint32_t>(num_tev, 1u, 16u);
+        // Note: GXSetCullMode swaps GX_CULL_FRONT (1) and GX_CULL_BACK (2) for hardware.
+        const uint32_t hw_cull = (reg_val >> 14) & 3u;
+        if (hw_cull == 0u) {
+            cull_ = GxCullMode::None;
+        } else if (hw_cull == 1u) {
+            cull_ = GxCullMode::Back;
+        } else {
+            cull_ = GxCullMode::Front;
+        }
+    } else if (reg_id == 0x20u) { // GX_BP_REG_SCISSORTL
+        const int32_t top = static_cast<int32_t>(reg_val & 0x7FFu) - 342 - scissor_offset_y_;
+        const int32_t left = static_cast<int32_t>((reg_val >> 12) & 0x7FFu) - 342 - scissor_offset_x_;
+        scissor_[0] = static_cast<uint32_t>(std::max(0, left));
+        scissor_[1] = static_cast<uint32_t>(std::max(0, top));
+    } else if (reg_id == 0x21u) { // GX_BP_REG_SCISSORBR
+        const int32_t bot = static_cast<int32_t>(reg_val & 0x7FFu) - 342 - scissor_offset_y_;
+        const int32_t right = static_cast<int32_t>((reg_val >> 12) & 0x7FFu) - 342 - scissor_offset_x_;
+        scissor_[2] = static_cast<uint32_t>(std::max(0, right - static_cast<int32_t>(scissor_[0]) + 1));
+        scissor_[3] = static_cast<uint32_t>(std::max(0, bot - static_cast<int32_t>(scissor_[1]) + 1));
+    } else if (reg_id == 0x59u) { // GX_BP_REG_SCISSOROFFSET
+        scissor_offset_x_ = (static_cast<int32_t>(reg_val & 0x3FFu) - 171) * 2;
+        scissor_offset_y_ = (static_cast<int32_t>((reg_val >> 10) & 0x3FFu) - 171) * 2;
+    } else if (reg_id >= 0x28u && reg_id <= 0x2Fu) { // GX_BP_REG_RAS1_TREF0..7
+        const uint32_t s0 = static_cast<uint32_t>(reg_id - 0x28u) * 2u;
+        const uint32_t s1 = s0 + 1u;
+        const bool en0 = ((reg_val >> 6) & 1u) != 0;
+        tev_.stages[s0].tex_map = en0 ? static_cast<uint8_t>(reg_val & 7u) : 0xFFu;
+        tev_.stages[s0].tex_coord = en0 ? static_cast<uint8_t>((reg_val >> 3) & 7u) : 0xFFu;
+        const uint8_t ras0 = static_cast<uint8_t>((reg_val >> 7) & 7u);
+        tev_.stages[s0].ras_chan = (ras0 == 7u) ? 0xFFu : ras0;
+
+        const bool en1 = ((reg_val >> 18) & 1u) != 0;
+        tev_.stages[s1].tex_map = en1 ? static_cast<uint8_t>((reg_val >> 12) & 7u) : 0xFFu;
+        tev_.stages[s1].tex_coord = en1 ? static_cast<uint8_t>((reg_val >> 15) & 7u) : 0xFFu;
+        const uint8_t ras1 = static_cast<uint8_t>((reg_val >> 19) & 7u);
+        tev_.stages[s1].ras_chan = (ras1 == 7u) ? 0xFFu : ras1;
+    } else if (reg_id == 0x40u) { // GX_BP_REG_ZMODE
+        depth_test_ = (reg_val & 1u) != 0;
+        depth_func_ = static_cast<GxCompare>((reg_val >> 1) & 7u);
+        depth_write_ = ((reg_val >> 4) & 1u) != 0;
+    } else if (reg_id == 0x41u) { // GX_BP_REG_BLENDMODE
+        const bool blend_en = (reg_val & 1u) != 0;
+        const uint32_t dst_factor = (reg_val >> 5) & 7u;
+        if (!blend_en) {
+            blend_ = GxBlendMode::Opaque;
+        } else if (dst_factor == 1u) { // GX_BL_ONE
+            blend_ = GxBlendMode::Additive;
+        } else {
+            blend_ = GxBlendMode::AlphaBlend;
+        }
+    } else if (reg_id == 0x4Fu) { // GX_BP_REG_COPYCLEARAR
+        copy_clear_rgba_[0] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+        copy_clear_rgba_[3] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
+    } else if (reg_id == 0x50u) { // GX_BP_REG_COPYCLEARGB
+        copy_clear_rgba_[2] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+        copy_clear_rgba_[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
+    } else if (reg_id == 0x51u) { // GX_BP_REG_COPYCLEARZ
+        copy_clear_z_ = reg_val & 0x00FFFFFFu;
     } else if (reg_id >= 0xC0u && reg_id <= 0xDFu) {
         const uint32_t stage = (reg_id - 0xC0u) >> 1;
         auto& st = tev_.stages[stage];
@@ -776,7 +907,9 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
             st.color_scale = static_cast<uint8_t>((reg_val >> 20) & 3u);
             st.color_out_reg = static_cast<uint8_t>((reg_val >> 22) & 3u);
         } else {
-            // Alpha combiner
+            // Alpha combiner + swap selectors
+            st.ras_swap = static_cast<uint8_t>(reg_val & 3u);
+            st.tex_swap = static_cast<uint8_t>((reg_val >> 2) & 3u);
             st.alpha_in[3] = static_cast<uint8_t>((reg_val >> 4) & 7u);
             st.alpha_in[2] = static_cast<uint8_t>((reg_val >> 7) & 7u);
             st.alpha_in[1] = static_cast<uint8_t>((reg_val >> 10) & 7u);
@@ -788,14 +921,79 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
             st.alpha_out_reg = static_cast<uint8_t>((reg_val >> 22) & 3u);
         }
         tev_.num_stages = std::max(tev_.num_stages, stage + 1u);
-    } else if (reg_id == 0x00u) { // GX_BP_REG_GENMODE
-        const uint32_t num_tev = ((reg_val >> 10) & 0xFu) + 1u;
-        tev_.num_stages = std::clamp<uint32_t>(num_tev, 1u, 16u);
+    } else if (reg_id >= 0xE0u && reg_id <= 0xE7u) { // TEVREG0..3 / KONST0..3 LO/HI
+        const uint32_t ridx = (reg_id - 0xE0u) >> 1;
+        const bool is_konst = (reg_val & 0x00800000u) != 0;
+        const bool is_hi = (reg_id & 1u) != 0;
+        if (is_konst) {
+            if (!is_hi) {
+                tev_.konst_regs[ridx][0] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+                tev_.konst_regs[ridx][3] = static_cast<float>((reg_val >> 12) & 0xFFu) / 255.0f;
+            } else {
+                tev_.konst_regs[ridx][2] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+                tev_.konst_regs[ridx][1] = static_cast<float>((reg_val >> 12) & 0xFFu) / 255.0f;
+            }
+        } else {
+            auto sext11 = [](uint32_t v) -> float {
+                int32_t s = static_cast<int32_t>(v & 0x7FFu);
+                if (s & 0x400) s |= ~0x7FF;
+                return static_cast<float>(s) / 255.0f;
+            };
+            if (!is_hi) {
+                tev_.tev_regs[ridx][0] = sext11(reg_val);
+                tev_.tev_regs[ridx][3] = sext11(reg_val >> 12);
+            } else {
+                tev_.tev_regs[ridx][2] = sext11(reg_val);
+                tev_.tev_regs[ridx][1] = sext11(reg_val >> 12);
+            }
+        }
+    } else if (reg_id == 0xF1u) { // GX_BP_REG_FOGPARAM3
+        const uint32_t fsel = (reg_val >> 21) & 7u;
+        const uint32_t proj = (reg_val >> 20) & 1u;
+        tev_.fog_type = static_cast<GxFogType>((proj << 3) | fsel);
+        tev_.enable_fog = (fsel != 0u);
+    } else if (reg_id == 0xF2u) { // GX_BP_REG_FOGCOLOR
+        tev_.fog_color[0] = static_cast<float>((reg_val >> 16) & 0xFFu) / 255.0f;
+        tev_.fog_color[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
+        tev_.fog_color[2] = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+        tev_.fog_color[3] = 1.0f;
+    } else if (reg_id == 0xF3u) { // GX_BP_REG_ALPHACOMPARE
+        tev_.alpha_ref0 = static_cast<float>(reg_val & 0xFFu) / 255.0f;
+        tev_.alpha_ref1 = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
+        tev_.alpha_comp0 = static_cast<GxCompare>((reg_val >> 16) & 7u);
+        tev_.alpha_comp1 = static_cast<GxCompare>((reg_val >> 19) & 7u);
+        tev_.alpha_op = static_cast<GxAlphaOp>((reg_val >> 22) & 3u);
+    } else if (reg_id >= 0xF6u && reg_id <= 0xFDu) { // GX_BP_REG_TEVKSEL0..7
+        const uint32_t idx = static_cast<uint32_t>(reg_id - 0xF6u);
+        const uint32_t table = idx >> 1;
+        if ((idx & 1u) == 0u) {
+            tev_.swap_table[table][0] = static_cast<uint8_t>(reg_val & 3u);
+            tev_.swap_table[table][1] = static_cast<uint8_t>((reg_val >> 2) & 3u);
+        } else {
+            tev_.swap_table[table][2] = static_cast<uint8_t>(reg_val & 3u);
+            tev_.swap_table[table][3] = static_cast<uint8_t>((reg_val >> 2) & 3u);
+        }
+        const uint32_t s0 = idx * 2u;
+        const uint32_t s1 = s0 + 1u;
+        tev_.stages[s0].kcolor_sel = static_cast<uint8_t>((reg_val >> 4) & 0x1Fu);
+        tev_.stages[s0].kalpha_sel = static_cast<uint8_t>((reg_val >> 9) & 0x1Fu);
+        tev_.stages[s1].kcolor_sel = static_cast<uint8_t>((reg_val >> 14) & 0x1Fu);
+        tev_.stages[s1].kalpha_sel = static_cast<uint8_t>((reg_val >> 19) & 0x1Fu);
     }
 }
 
 void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
-    if (addr == 0x100Au) { // AMBIENT0
+    auto bits_to_f32 = [](uint32_t b) -> float {
+        float f = 0.0f;
+        std::memcpy(&f, &b, sizeof(f));
+        return f;
+    };
+
+    if (addr < 120u) { // XF Position Matrix Memory (10 slots x 12 floats)
+        const uint32_t slot = addr / 12u;
+        const uint32_t elem = addr % 12u;
+        pos_mtx_[slot][elem] = bits_to_f32(val);
+    } else if (addr == 0x100Au) { // AMBIENT0
         ambient_color_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
         ambient_color_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
         ambient_color_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
@@ -805,6 +1003,35 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
         mat_color_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
         mat_color_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
         mat_color_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
+    } else if (addr == 0x100Eu) { // COLOR0CNTRL
+        tev_.enable_lighting = ((val >> 1) & 1u) != 0;
+    } else if (addr == 0x1018u) { // MATRIXINDEX0
+        const uint32_t slot = (val & 0x3Fu) / 3u;
+        if (slot < pos_mtx_.size()) {
+            current_mtx_ = slot;
+        }
+    } else if (addr >= 0x101Au && addr <= 0x101Fu) { // SCALEX..OFFSETZ (Viewport)
+        xf_viewport_raw_[addr - 0x101Au] = bits_to_f32(val);
+        if (addr == 0x101Fu) {
+            const float sx = xf_viewport_raw_[0];
+            const float sy = xf_viewport_raw_[1];
+            const float sz = xf_viewport_raw_[2];
+            const float ox = xf_viewport_raw_[3];
+            const float oy = xf_viewport_raw_[4];
+            const float oz = xf_viewport_raw_[5];
+            constexpr float kZScale = 16777215.0f;
+            viewport_[0] = ox - 342.0f - sx;
+            viewport_[1] = oy - 342.0f + sy;
+            viewport_[2] = sx * 2.0f;
+            viewport_[3] = -sy * 2.0f;
+            viewport_[4] = (oz - sz) / kZScale;
+            viewport_[5] = oz / kZScale;
+        }
+    } else if (addr >= 0x1020u && addr <= 0x1025u) { // PROJECTIONA..F
+        xf_proj_params_[addr - 0x1020u] = bits_to_f32(val);
+    } else if (addr == 0x1026u) { // PROJECTORTHO
+        is_ortho_ = (val != 0u);
+        rebuild_proj_from_xf();
     }
 }
 
@@ -825,10 +1052,9 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                 if (error_out) *error_out = "Truncated GX CP register packet.";
                 return false;
             }
-            if ((cp_reg & 0xF0u) == 0x50u) {
-                // VCD_LO bits: keep simple attr enable sync if needed
-                (void)val;
-            }
+            apply_cp_register(cp_reg, val);
+        } else if (cmd == 0x48u) { // GX_FIFO_CMD_INVAL_VTX (1-byte command)
+            continue;
         } else if (cmd == 0x10u) { // XF reg
             const uint16_t count_m1 = br.read_be16();
             const uint16_t base_addr = br.read_be16();
@@ -913,6 +1139,32 @@ uint64_t GxStateProcessor::frames_ended() const {
 size_t GxStateProcessor::last_fifo_bytes() const {
     std::lock_guard lock(mu_);
     return last_fifo_bytes_;
+}
+
+GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {
+    std::lock_guard lock(mu_);
+    DecodedState s{};
+    s.proj_mtx = proj_mtx_;
+    s.is_ortho = is_ortho_;
+    s.current_pos_mtx = pos_mtx_[current_mtx_];
+    s.current_mtx = current_mtx_;
+    s.vtx_desc_mask = vtx_desc_mask_;
+    s.cp_vcd_lo = cp_vcd_lo_;
+    s.cp_vcd_hi = cp_vcd_hi_;
+    s.cull = cull_;
+    s.blend = blend_;
+    s.depth_test = depth_test_;
+    s.depth_write = depth_write_;
+    s.depth_func = depth_func_;
+    s.mat_color = mat_color_;
+    s.ambient_color = ambient_color_;
+    s.copy_clear_rgba = copy_clear_rgba_;
+    s.copy_clear_z = copy_clear_z_;
+    s.viewport = viewport_;
+    s.scissor = scissor_;
+    s.bound_tex = bound_tex_;
+    s.tev = tev_;
+    return s;
 }
 
 GxStateProcessor& global_gx_state() {

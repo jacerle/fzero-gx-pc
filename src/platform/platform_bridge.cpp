@@ -236,6 +236,9 @@ bool fzgx_card_delete_file(int32_t slot, const uint8_t key[FZGX_CARD_DENTRY_SIZE
     return card && key && card->delete_entry(slot, key);
 }
 
+void fzgx_gx_reset_state(void) {
+    fzgx::global_gx_state().reset_state();
+}
 void fzgx_gx_begin_frame(uint32_t width, uint32_t height, float aspect_ratio) {
     fzgx::global_gx_state().begin_frame(width, height, aspect_ratio, true);
 }
@@ -253,6 +256,20 @@ void fzgx_gx_fifo_u32(uint32_t v) {
 }
 void fzgx_gx_fifo_f32(float v) {
     fzgx::global_gx_state().write_fifo_f32(v);
+}
+void fzgx_gx_flush_fifo(void) {
+    fzgx::global_gx_state().flush_fifo_commands();
+}
+void fzgx_gx_submit_display_list(const void* data, uint32_t size) {
+    if (!data || size == 0) {
+        return;
+    }
+    auto& gx = fzgx::global_gx_state();
+    gx.flush_fifo_commands();
+    gx.submit_fifo_bytes(std::span<const uint8_t>(static_cast<const uint8_t*>(data), size), nullptr);
+}
+void fzgx_gx_bind_texture(uint32_t tex_map, int32_t tex_id) {
+    fzgx::global_gx_state().bind_texture(tex_map, tex_id);
 }
 void fzgx_gx_set_projection(const float row_major_4x4[16], bool is_ortho) {
     if (row_major_4x4) {

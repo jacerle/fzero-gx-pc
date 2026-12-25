@@ -42,20 +42,3 @@ u32 __PADFixBits;
 u32 password_get_console_hash(void) {
     return fzgx_gqr[4] ^ fzgx_gqr[5] ^ fzgx_gqr[6] ^ fzgx_gqr[7];
 }
-
-/* Upstream dolphin/gx.h host FIFO entry point: routes GX_WRITE_{U8,U16,U32,F32} into GxStateProcessor. */
-void GXPortWrite(u32 bits, u32 size) {
-    switch (size) {
-    case 1:
-        fzgx_gx_fifo_u8((uint8_t)(bits & 0xFFu));
-        break;
-    case 2:
-        fzgx_gx_fifo_u16((uint16_t)(bits & 0xFFFFu));
-        break;
-    case 4:
-        fzgx_gx_fifo_u32(bits);
-        break;
-    default:
-        break;
-    }
-}

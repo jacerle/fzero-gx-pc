@@ -28,7 +28,9 @@
 extern "C" void fzgx_test_native_sdk(void); // tests/test_sdk.c
 extern "C" void fzgx_test_sdk_card(void);   // tests/test_sdk_card.c
 extern "C" void fzgx_test_boot_entry(void); // tests/test_sdk.c
-extern "C" void fzgx_test_decomp_layer(void); // tests/test_decomp_layer.c
+extern "C" void fzgx_test_decomp_layer(void);
+extern "C" void fzgx_test_gx_host(void);
+extern "C" void fzgx_test_gx_end_to_end_setup(void); // tests/test_decomp_layer.c
 
 namespace {
 
@@ -1000,6 +1002,70 @@ void test_gx_tev_evaluator_and_fifo() {
     assert(std::fabs(frame.items[0].draw.tev.fog_color[0] - (16.0f / 255.0f)) < 1e-4f);
 }
 
+void test_gx_host_and_state_decoding() {
+    // 1. Run C-side gx_host.c unit tests (init, FIFO, overscan, 64-bit TexObj, DL capture, sync/peek, copy)
+    fzgx_test_gx_host();
+    {
+        const auto& frame = fzgx::global_gx_state().completed_frame();
+        assert(frame.efb_copy_count == 1);
+        assert(frame.items.size() == 1);
+        assert(frame.items[0].type == fzgx::GxCommandItem::Type::EfbCopy);
+        assert(frame.items[0].efb_copy.src_x == 16 && frame.items[0].efb_copy.src_y == 24);
+        assert(frame.items[0].efb_copy.src_w == 320 && frame.items[0].efb_copy.src_h == 240);
+        assert(frame.items[0].efb_copy.dst_w == 160 && frame.items[0].efb_copy.dst_h == 120);
+        assert(frame.items[0].efb_copy.clear_efb);
+        const auto st = fzgx::global_gx_state().decoded_state();
+        assert(st.bound_tex[1] >= static_cast<int32_t>(fzgx::GxStateProcessor::kEfbTexIdBase));
+    }
+
+    // 2. End-to-end: call real compiled src/dol/gx/*.c APIs and verify GxStateProcessor decoded all BP/CP/XF regs
+    fzgx_test_gx_end_to_end_setup();
+    {
+        const auto st = fzgx::global_gx_state().decoded_state();
+        assert(!st.is_ortho);
+        assert(std::fabs(st.proj_mtx[0] - 1.5f) < 1e-5f);
+        assert(std::fabs(st.proj_mtx[5] - 2.0f) < 1e-5f);
+        assert(std::fabs(st.proj_mtx[10] - (-0.01f)) < 1e-5f);
+        assert(std::fabs(st.proj_mtx[11] - (-0.5f)) < 1e-5f);
+        assert(st.current_mtx == 3u); // GX_PNMTX3 = 9 -> slot 3
+        assert(std::fabs(st.current_pos_mtx[3] - 10.0f) < 1e-5f);
+        assert(std::fabs(st.current_pos_mtx[7] - 20.0f) < 1e-5f);
+        assert(std::fabs(st.current_pos_mtx[11] - (-30.0f)) < 1e-5f);
+
+        assert(std::fabs(st.viewport[0] - 10.0f) < 1e-3f);
+        assert(std::fabs(st.viewport[1] - 20.0f) < 1e-3f);
+        assert(std::fabs(st.viewport[2] - 600.0f) < 1e-3f);
+        assert(std::fabs(st.viewport[3] - 440.0f) < 1e-3f);
+        assert(st.scissor[0] == 12u && st.scissor[1] == 24u &&
+               st.scissor[2] == 580u && st.scissor[3] == 420u);
+
+        assert(st.vtx_desc_mask == ((1u << 9) | (1u << 11) | (1u << 13)));
+        assert(st.cull == fzgx::GxCullMode::Front);
+        assert(st.depth_test && !st.depth_write && st.depth_func == fzgx::GxCompare::Greater);
+        assert(st.blend == fzgx::GxBlendMode::Additive);
+
+        assert(st.tev.num_stages == 2u);
+        assert(st.tev.stages[0].tex_map == 0u && st.tev.stages[0].tex_coord == 0u);
+        assert(st.tev.stages[1].tex_map == 0xFFu);
+        assert(st.tev.stages[0].tex_swap == 1u);
+        assert(st.tev.swap_table[1] == (std::array<uint8_t, 4>{2, 1, 0, 3}));
+        assert(st.tev.stages[1].kcolor_sel == 12u);
+        assert(std::fabs(st.tev.tev_regs[2][0] - (0x40 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.tev_regs[2][1] - (0x80 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.tev_regs[2][2] - (0xC0 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.konst_regs[0][0] - (0x20 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.konst_regs[0][1] - (0x40 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.konst_regs[0][2] - (0x60 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.tev.konst_regs[0][3] - (0x80 / 255.0f)) < 1e-3f);
+        assert(st.tev.alpha_comp0 == fzgx::GxCompare::GEqual);
+        assert(std::fabs(st.tev.alpha_ref0 - (128.0f / 255.0f)) < 1e-3f);
+        assert(st.tev.enable_fog && st.tev.fog_type == fzgx::GxFogType::PerspLin);
+        assert(std::fabs(st.tev.fog_color[0] - (0x11 / 255.0f)) < 1e-3f);
+        assert(st.copy_clear_z == 0x00123456u);
+        assert(std::fabs(st.copy_clear_rgba[0] - (0x05 / 255.0f)) < 1e-3f);
+    }
+}
+
 void test_gma_multilayer_tev_generation() {
     fzgx::GmaMaterialLayer l0{};
     l0.tpl_index = 0;
@@ -1041,6 +1107,7 @@ int main() {
     test_gma_and_gx_display_list();
     test_gx_hor_plus_projection();
     test_gx_tev_evaluator_and_fifo();
+    test_gx_host_and_state_decoding();
     test_gma_multilayer_tev_generation();
     test_native_sdk(tmp);
     test_native_sdk_card(tmp);

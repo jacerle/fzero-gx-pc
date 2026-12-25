@@ -32,6 +32,10 @@ BOOL fzgx_sdk_set_interrupts_enabled(BOOL enabled);
 /* Resets host ARAM / ARQ state (for tests and cold boots). */
 void fzgx_ar_reset(void);
 
+/* Resets host GX bridge state and resolves 64-bit texture handles (src/sdk/gx_host.c). */
+void fzgx_gx_host_reset(void);
+void *fzgx_gx_resolve_tex_ptr(u32 handle_addr);
+
 /* Static .rel module registry (src/sdk/rel_registry.c). */
 typedef void (*FzgxRelFn)(void);
 
