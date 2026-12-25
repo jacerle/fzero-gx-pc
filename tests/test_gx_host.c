@@ -123,6 +123,17 @@ static void test_gx_tex_obj_64bit_roundtrip(void) {
     assert(handle_b != handle_a);
     assert(fzgx_gx_resolve_tex_ptr(handle_b) == pixel_buf_b);
 
+    /* Retail game pattern (screen_effect_b.c course map HUD): GXGetTexObjAll + 0x80000000
+     * (OSPhysicalToCached) or + 0xC0000000 (OSPhysicalToUncached) passed back into GXInitTexObj. */
+    GXInitTexObj(&tex, (void *)(uintptr_t)(handle_b + 0x80000000u), 128, 128, GX_TF_CMPR, GX_CLAMP, GX_CLAMP, FALSE);
+    assert(GXGetTexObjData(&tex) == handle_b);
+    assert(fzgx_gx_resolve_tex_ptr(GXGetTexObjData(&tex)) == pixel_buf_b);
+    assert(fzgx_gx_resolve_tex_ptr(handle_b + 0x80000000u) == pixel_buf_b);
+
+    GXInitTexObj(&tex, (void *)(uintptr_t)(handle_b + 0xC0000000u), 128, 128, GX_TF_CMPR, GX_CLAMP, GX_CLAMP, FALSE);
+    assert(GXGetTexObjData(&tex) == handle_b);
+    assert(fzgx_gx_resolve_tex_ptr(handle_b + 0xC0000000u) == pixel_buf_b);
+
     GXLoadTexObj(&tex, GX_TEXMAP0);
     GXInvalidateTexAll();
 }

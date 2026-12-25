@@ -1094,6 +1094,15 @@ void test_gx_host_and_state_decoding() {
         assert(d.data != nullptr);
         assert(reinterpret_cast<uintptr_t>(d.data) > 0x10000u);
         assert(d.gx_fmt == static_cast<uint32_t>(fzgx::GxTexFmt::RGBA8));
+
+        // Verify GXGetTexObjAll + 0x80000000 / 0xC0000000 round-trip registered the real host pointer.
+        fzgx::GxStateProcessor::LiveTextureDesc d2{};
+        assert(fzgx::global_gx_state().lookup_texture(2, d2));
+        assert(d2.data != nullptr);
+        assert(reinterpret_cast<uintptr_t>(d2.data) != 0x80000040u);
+        assert(reinterpret_cast<uintptr_t>(d2.data) != 0xC0000040u);
+        assert(d2.width == 128 && d2.height == 128);
+        assert(d2.gx_fmt == static_cast<uint32_t>(fzgx::GxTexFmt::CMPR));
     }
     {
         const auto& frame = fzgx::global_gx_state().completed_frame();

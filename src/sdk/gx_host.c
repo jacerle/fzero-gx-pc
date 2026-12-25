@@ -115,11 +115,13 @@ GXRenderModeObj GXEurgb60Hz480IntDf = {
 
 /* ---------------------------------------------------------------- Internal Host State */
 
-#define FZGX_MAX_TEX_HANDLES 4096u
+#define FZGX_MAX_TEX_HANDLES 32768u
+#define FZGX_TEX_HASH_SIZE 65536u
 #define FZGX_EFB_TEX_ID_BASE 0x10000u
 
 static void *s_tex_ptrs[FZGX_MAX_TEX_HANDLES];
 static u8 s_tex_is_efb[FZGX_MAX_TEX_HANDLES];
+static u32 s_tex_hash[FZGX_TEX_HASH_SIZE];
 static u32 s_tex_handle_count; /* 1-based slots: 1..s_tex_handle_count */
 
 /* Display list capture state. */
@@ -186,26 +188,47 @@ typedef struct HostGXTlutRegionInt {
     HostGXTlutObjInt tlutObj;
 } HostGXTlutRegionInt;
 
+static u32 tex_ptr_hash(uintptr_t raw) {
+    uintptr_t h = raw ^ (raw >> 16) ^ (raw >> 32);
+    return (u32)((h * 0x9E3779B1u) >> 16) & (FZGX_TEX_HASH_SIZE - 1u);
+}
+
 static u32 tex_handle_intern(void *ptr) {
     uintptr_t raw;
-    u32 i;
+    uintptr_t phys;
+    u32 idx;
     if (ptr == NULL) {
         return 0;
     }
     raw = (uintptr_t)ptr;
-    /* Recognize a synthetic handle round-tripped via (void *)(uintptr_t)GXGetTexObjData(tex). */
-    if ((raw & 0x1Fu) == 0u && raw >= 32u && (raw >> 5) <= (uintptr_t)s_tex_handle_count) {
-        return (u32)(raw >> 5);
-    }
-    for (i = 1; i <= s_tex_handle_count; ++i) {
-        if (s_tex_ptrs[i] == ptr) {
-            return i;
+    /* Recognize a synthetic handle round-tripped via GXGetTexObjData(tex) or
+     * GXGetTexObjAll(tex, &addr, ...) + 0x80000000 (OSPhysicalToCached, e.g.
+     * screen_effect_b.c course map HUD) / + 0xC0000000 (OSPhysicalToUncached). */
+    if ((raw & 0x1Fu) == 0u) {
+        const uintptr_t max_span = (uintptr_t)FZGX_MAX_TEX_HANDLES << 5;
+        phys = raw;
+        if (phys >= 0x80000000u && phys < 0x80000000u + max_span) {
+            phys -= 0x80000000u;
+        } else if (phys >= 0xC0000000u && phys < 0xC0000000u + max_span) {
+            phys -= 0xC0000000u;
         }
+        if (phys >= 32u && (phys >> 5) <= (uintptr_t)s_tex_handle_count) {
+            return (u32)(phys >> 5);
+        }
+    }
+    idx = tex_ptr_hash(raw);
+    while (s_tex_hash[idx] != 0u) {
+        u32 slot = s_tex_hash[idx];
+        if (s_tex_ptrs[slot] == ptr) {
+            return slot;
+        }
+        idx = (idx + 1u) & (FZGX_TEX_HASH_SIZE - 1u);
     }
     if (s_tex_handle_count + 1u < FZGX_MAX_TEX_HANDLES) {
         s_tex_handle_count++;
         s_tex_ptrs[s_tex_handle_count] = ptr;
         s_tex_is_efb[s_tex_handle_count] = 0;
+        s_tex_hash[idx] = s_tex_handle_count;
         return s_tex_handle_count;
     }
     /* Table full: overwrite slot 1 rather than silently dropping to 0. */
@@ -215,7 +238,14 @@ static u32 tex_handle_intern(void *ptr) {
 }
 
 void *fzgx_gx_resolve_tex_ptr(u32 handle_addr) {
-    u32 id = handle_addr >> 5;
+    u32 phys = handle_addr;
+    u32 id;
+    if (phys >= 0x80000000u && phys < 0x80000000u + (FZGX_MAX_TEX_HANDLES << 5)) {
+        phys -= 0x80000000u;
+    } else if (phys >= 0xC0000000u && phys < 0xC0000000u + (FZGX_MAX_TEX_HANDLES << 5)) {
+        phys -= 0xC0000000u;
+    }
+    id = phys >> 5;
     if (id == 0u || id > s_tex_handle_count) {
         return NULL;
     }
@@ -231,6 +261,7 @@ void fzgx_gx_host_reset(void) {
     memset(&s_default_fifo, 0, sizeof(s_default_fifo));
     memset(s_tex_ptrs, 0, sizeof(s_tex_ptrs));
     memset(s_tex_is_efb, 0, sizeof(s_tex_is_efb));
+    memset(s_tex_hash, 0, sizeof(s_tex_hash));
     s_tex_handle_count = 0;
     gx_cpu_fifo = (__GXFifoObj *)&s_default_fifo;
     gx_gp_fifo = (__GXFifoObj *)&s_default_fifo;
