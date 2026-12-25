@@ -1090,6 +1090,7 @@ extern "C" {
 void fzgx_ax_mix_frame(int16_t* out_stereo_160);
 void fzgx_movie_module_install_sofdec_bridge(void);
 float get_aspect_ratio(void);
+int8_t screen_is_wide(void);
 }
 
 void test_phase6_audio_fmv_horplus_interpolation() {
@@ -1107,6 +1108,9 @@ void test_phase6_audio_fmv_horplus_interpolation() {
         const auto st = audio.status();
         // 160 frames at 32 kHz -> 240 frames at 48 kHz
         assert(st.game_pcm_buffered_frames == 240u);
+        assert(st.game_pcm_total_frames == 160u);
+        assert(st.game_pcm_nonzero_frames == 160u);
+        assert(std::fabs(st.game_pcm_peak - 0.5f) < 1e-3f);
     }
     fzgx_audio_clear_ai_dma();
     assert(audio.status().game_pcm_buffered_frames == 0u);
@@ -1155,14 +1159,16 @@ void test_phase6_audio_fmv_horplus_interpolation() {
     assert(!fzgx_av_sofdec_is_playing());
     fzgx::bind_sofdec_hooks({});
 
-    // 4. Hor+ widescreen aspect ratio propagation into main_rel's get_aspect_ratio()
+    // 4. Hor+ widescreen aspect ratio propagation into main_rel's get_aspect_ratio() & screen_is_wide()
     fzgx::set_video_display_params(21.0f / 9.0f, true, 2560u, 1080u);
     assert(std::fabs(fzgx_video_get_aspect_ratio() - (21.0f / 9.0f)) < 1e-4f);
     assert(fzgx_video_hor_plus_enabled());
     assert(fzgx_video_get_internal_width() == 2560u && fzgx_video_get_internal_height() == 1080u);
     assert(std::fabs(::get_aspect_ratio() - (21.0f / 9.0f)) < 1e-4f);
+    assert(::screen_is_wide() == 1);
     fzgx::set_video_display_params(4.0f / 3.0f, false, 640u, 480u);
     assert(std::fabs(::get_aspect_ratio() - (4.0f / 3.0f)) < 1e-4f);
+    assert(::screen_is_wide() == 0);
 
     // 5. >60 FPS render-frame interpolation (3D interpolated, 2D ortho preserved)
     fzgx::GxStateProcessor gx;

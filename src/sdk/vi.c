@@ -40,12 +40,17 @@ void VISetBlack(BOOL black) {
     (void)black;
 }
 
+extern void fzgx_adxm_step_vsync(void) __attribute__((weak));
+
 void VIWaitForRetrace(void) {
     fzgx_vi_wait_for_retrace();
     /* Retail retrace interrupt order: count, pre-retrace callback, register update, post callback. */
     s_retrace_count++;
     if (s_pre_cb != NULL) {
         s_pre_cb(s_retrace_count);
+    }
+    if (fzgx_adxm_step_vsync != NULL) {
+        fzgx_adxm_step_vsync();
     }
     fzgx_ai_step_video_frame();
     fzgx_sdk_pump();

@@ -1,0 +1,17 @@
+--- a/src/rel/main_rel/prog.c
++++ b/src/rel/main_rel/prog.c
+@@ -128,8 +128,14 @@
+ #endif
+ }
+ 
++extern float fzgx_video_get_aspect_ratio(void);
++extern _Bool fzgx_video_hor_plus_enabled(void);
++
+ // Return 1 when the screen mode is wide.
+ s8 screen_is_wide(void) {
++    if (fzgx_video_hor_plus_enabled() && fzgx_video_get_aspect_ratio() >= 1.5f) {
++        return 1;
++    }
+     if ((s32)screen_mode == SCREEN_WIDE || (s32)screen_mode == SCREEN_LETTERBOX) {
+         return 1;
+     }

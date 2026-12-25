@@ -1,0 +1,44 @@
+--- a/src/dol/adx/adx_mgc.c
++++ b/src/dol/adx/adx_mgc.c
+@@ -111,7 +111,33 @@
+ /* attempts to get the mwidle thread to its border */
+ #define ADXM_BORDER_RETRIES 200000000
+ 
++void fzgx_adxm_step_vsync(void) {
++    int iter;
++    if (adxm_vsync_act == 1) {
++        adxm_vsync_count++;
++        adxt_vsync_cnt++;
++        SVM_ExecSvrVsync();
++    }
++    if (adxm_fs_act == 1) {
++        adxm_fs_count++;
++        SVM_ExecSvrFs();
++    }
++    if (adxm_mwidle_act == 1) {
++        for (iter = 0; iter < 8; iter++) {
++            adxm_mwidle_count++;
++            if (SVM_ExecSvrMwIdle() == 0) {
++                break;
++            }
++        }
++    }
++}
++
+ void adxm_goto_mwidle_border(void *object) {
++    /* Single-threaded host port: mwidle is always at a border between frames. */
++    (void)object;
++    adxm_goto_border_flag = 0;
++    return;
++    {
+     s32 i;
+ 
+     if (adxm_mwidle_end != 1) {
+@@ -129,6 +155,7 @@
+         }
+         OSSetThreadPriority(&adxm_mwidle_thread, adxm_save_tprm.mwidle_priority);
+     }
++    }
+ }
+ 
+ void adxm_safe_proc(void) {

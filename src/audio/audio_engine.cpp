@@ -132,6 +132,18 @@ void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_coun
     };
 
     std::lock_guard lock(mutex_);
+    for (size_t i = 0; i < frame_count; ++i) {
+        const float l = read_sample(i * 2);
+        const float r = read_sample(i * 2 + 1);
+        const float peak = std::max(std::abs(l), std::abs(r));
+        ++game_pcm_total_frames_;
+        if (peak > 1e-5f) {
+            ++game_pcm_nonzero_frames_;
+            if (peak > game_pcm_peak_) {
+                game_pcm_peak_ = peak;
+            }
+        }
+    }
     // Cap buffered game AI DMA audio to ~250 ms (12000 stereo frames = 24000 floats)
     constexpr size_t kMaxGameFloats = (kOutputSampleRate / 4) * 2;
     if (game_pcm_queue_.size() > kMaxGameFloats) {
@@ -178,6 +190,9 @@ void AudioEngine::clear_game_pcm() {
     game_resample_frac_ = 0.0;
     game_prev_l_ = 0.0f;
     game_prev_r_ = 0.0f;
+    game_pcm_total_frames_ = 0;
+    game_pcm_nonzero_frames_ = 0;
+    game_pcm_peak_ = 0.0f;
 }
 
 AudioStatus AudioEngine::status() const {
@@ -193,6 +208,9 @@ AudioStatus AudioEngine::status() const {
     s.adx_current_sample = adx_.current_sample();
     s.fmv_buffered_frames = fmv_pcm_queue_.size() / 2;
     s.game_pcm_buffered_frames = game_pcm_queue_.size() / 2;
+    s.game_pcm_total_frames = game_pcm_total_frames_;
+    s.game_pcm_nonzero_frames = game_pcm_nonzero_frames_;
+    s.game_pcm_peak = game_pcm_peak_;
     return s;
 }
 

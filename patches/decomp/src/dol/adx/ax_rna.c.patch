@@ -1,6 +1,24 @@
 --- a/src/dol/adx/ax_rna.c
 +++ b/src/dol/adx/ax_rna.c
-@@ -744,7 +744,7 @@
+@@ -260,6 +260,17 @@
+         handle->transfer_samples = (unsigned int)transfer_size >> 1;
+         DCFlushRange(handle->input_chunks[channel].data, handle->input_chunks[channel].len);
+         handle->transfer_pending[channel] = 1;
++#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
++        {
++            u16 *pcm = (u16 *)input_chunk.data;
++            u32 count = (u32)transfer_size >> 1;
++            u32 k;
++            for (k = 0; k < count; k++) {
++                u16 v = pcm[k];
++                pcm[k] = (u16)((v >> 8) | (v << 8));
++            }
++        }
++#endif
+         ARQPostRequest(&handle->requests[channel], handle->request_owners[channel], 0, 1,
+                        (uintptr_t)input_chunk.data, (uintptr_t)buffer_chunk.data,
+                        transfer_size, axrna_end_trans);
+@@ -744,7 +755,7 @@
              RNARES_GetBuf(handle->resources[channel]);
          handle->buffer_size = RNARES_GetBufSize(handle->resources[channel]);
          handle->buffers[channel] = SJRBF_Create(

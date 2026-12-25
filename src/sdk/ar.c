@@ -64,15 +64,6 @@ static void ar_dma_complete_deferred(void *ctx, s32 arg0, s32 arg1) {
     }
 }
 
-static void arq_complete_deferred(void *ctx, s32 arg0, s32 arg1) {
-    ARQRequest *req = (ARQRequest *)ctx;
-    (void)arg0;
-    (void)arg1;
-    if (req != NULL && req->callback != NULL) {
-        req->callback((uintptr_t)req);
-    }
-}
-
 u32 ARInit(u32 *stack_index_addr, u32 num_entries) {
     if (s_ar_initialized) {
         return FZGX_ARAM_BASE;
@@ -238,8 +229,9 @@ void ARQPostRequest(ARQRequest *request, u32 owner, u32 type, u32 priority,
             memcpy((void *)mainmem_addr, s_aram + aram_addr, length);
         }
     }
-    if (callback != NULL) {
-        fzgx_sdk_defer(arq_complete_deferred, request, 0, 0);
-    }
     OSRestoreInterrupts(enabled);
+    /* Complete synchronously: sasnd_core.c spin-waits on sndArqBusy after ARQPostRequest. */
+    if (callback != NULL) {
+        callback((uintptr_t)request);
+    }
 }

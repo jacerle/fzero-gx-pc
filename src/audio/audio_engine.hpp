@@ -24,6 +24,9 @@ struct AudioStatus {
     uint32_t adx_current_sample{0};
     size_t fmv_buffered_frames{0};
     size_t game_pcm_buffered_frames{0};
+    uint64_t game_pcm_total_frames{0};
+    uint64_t game_pcm_nonzero_frames{0};
+    float game_pcm_peak{0.0f};
 };
 
 class AudioEngine {
@@ -86,6 +89,9 @@ private:
     double game_resample_frac_{0.0};
     float game_prev_l_{0.0f};
     float game_prev_r_{0.0f};
+    uint64_t game_pcm_total_frames_{0};
+    uint64_t game_pcm_nonzero_frames_{0};
+    float game_pcm_peak_{0.0f};
     std::vector<float> scratch_adx_;
 };
 

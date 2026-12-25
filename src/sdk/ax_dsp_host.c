@@ -44,14 +44,34 @@ static inline void store_u32_addr(u16 *hi, u16 *lo, u32 addr) {
     *lo = (u16)(addr & 0xFFFFu);
 }
 
+static inline void advance_addr(AXPB *pb, u32 *cur_addr, u32 next_addr,
+                                u32 end_addr, u32 loop_addr, BOOL *stopped) {
+    if (next_addr > end_addr) {
+        if (pb->addr.loopFlag != 0u && loop_addr <= end_addr) {
+            *cur_addr = loop_addr;
+            if (pb->addr.format == FZGX_AX_PB_FORMAT_ADPCM) {
+                pb->adpcm.pred_scale = pb->adpcmLoop.loop_pred_scale;
+                pb->adpcm.yn1 = pb->adpcmLoop.loop_yn1;
+                pb->adpcm.yn2 = pb->adpcmLoop.loop_yn2;
+            }
+        } else {
+            pb->state = 0u;
+            *stopped = TRUE;
+            *cur_addr = end_addr;
+        }
+    } else {
+        *cur_addr = next_addr;
+    }
+}
+
 static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
                                      u32 *cur_addr, u32 end_addr, u32 loop_addr,
                                      BOOL *stopped) {
     u32 addr = *cur_addr;
     u16 fmt = pb->addr.format;
 
-    if (addr >= end_addr) {
-        if (pb->addr.loopFlag != 0u && loop_addr < end_addr) {
+    if (addr > end_addr) {
+        if (pb->addr.loopFlag != 0u && loop_addr <= end_addr) {
             addr = loop_addr;
             if (fmt == FZGX_AX_PB_FORMAT_ADPCM) {
                 pb->adpcm.pred_scale = pb->adpcmLoop.loop_pred_scale;
@@ -71,7 +91,7 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
         if (byte_off + 2u <= aram_size) {
             sample = (s16)(((u16)aram[byte_off] << 8) | (u16)aram[byte_off + 1u]);
         }
-        *cur_addr = addr + 1u;
+        advance_addr(pb, cur_addr, addr + 1u, end_addr, loop_addr, stopped);
         return sample;
     }
 
@@ -80,7 +100,7 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
         if (addr < aram_size) {
             sample = (s16)((s16)(s8)aram[addr] << 8);
         }
-        *cur_addr = addr + 1u;
+        advance_addr(pb, cur_addr, addr + 1u, end_addr, loop_addr, stopped);
         return sample;
     }
 
@@ -91,8 +111,8 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
             pb->adpcm.pred_scale = aram[hdr_byte];
         }
         addr += 2u;
-        if (addr >= end_addr) {
-            if (pb->addr.loopFlag != 0u && loop_addr < end_addr) {
+        if (addr > end_addr) {
+            if (pb->addr.loopFlag != 0u && loop_addr <= end_addr) {
                 addr = loop_addr;
                 pb->adpcm.pred_scale = pb->adpcmLoop.loop_pred_scale;
                 pb->adpcm.yn1 = pb->adpcmLoop.loop_yn1;
@@ -100,7 +120,7 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
             } else {
                 pb->state = 0u;
                 *stopped = TRUE;
-                *cur_addr = addr;
+                *cur_addr = end_addr;
                 return 0;
             }
         }
@@ -132,7 +152,7 @@ static inline s16 decode_next_sample(AXPB *pb, const u8 *aram, u32 aram_size,
 
         pb->adpcm.yn2 = pb->adpcm.yn1;
         pb->adpcm.yn1 = (u16)(s16)sample;
-        *cur_addr = addr + 1u;
+        advance_addr(pb, cur_addr, addr + 1u, end_addr, loop_addr, stopped);
         return (s16)sample;
     }
 }
@@ -168,9 +188,13 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
         return;
     }
 
-    ratio = ((u32)pb->src.ratioHi << 16) | (u32)pb->src.ratioLo;
-    if (ratio == 0u) {
+    if (pb->srcSelect == 2u) {
         ratio = 0x10000u;
+    } else {
+        ratio = ((u32)pb->src.ratioHi << 16) | (u32)pb->src.ratioLo;
+        if (ratio == 0u) {
+            ratio = 0x10000u;
+        }
     }
     frac = pb->src.currentAddressFrac;
 
@@ -229,8 +253,11 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
     store_u32_addr(&pb->addr.currentAddressHi, &pb->addr.currentAddressLo, cur_addr);
     pb->src.currentAddressFrac = (u16)(frac & 0xFFFFu);
     pb->ve.currentVolume = (u16)vol;
+    pb->ve.currentDelta = 0;
     pb->mix.vL = (u16)vl;
+    pb->mix.vDeltaL = 0u;
     pb->mix.vR = (u16)vr;
+    pb->mix.vDeltaR = 0u;
 }
 
 void fzgx_ax_mix_frame(s16 *out_stereo_160) {

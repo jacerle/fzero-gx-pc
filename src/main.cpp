@@ -164,7 +164,7 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
     int frames = 0;
     int16_t last_mode = -1;
     int16_t last_submode = -1;
-    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, max_frames, auto_advance] {
+    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance] {
         ++frames;
         if (auto_advance) {
             PadState p{};
@@ -191,6 +191,7 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
         const int16_t cur_sub = ::mode_current_submode;
         if (cur_mode != last_mode || cur_sub != last_submode || frames == 1 || (frames % 60) == 0) {
             const auto gx_frame = global_gx_state().completed_frame();
+            const auto ast = audio.status();
             std::cout << "[headless-boot] frame=" << frames
                       << " game_frame=" << ::game_total_frame_count
                       << " mode=" << cur_mode
@@ -198,12 +199,18 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
                       << " gx_frames=" << global_gx_state().frames_ended()
                       << " gx_draws=" << gx_frame.items.size()
                       << " gx_verts=" << gx_frame.vertices.size()
-                      << " gx_fifo=" << global_gx_state().last_fifo_bytes() << "\n" << std::flush;
+                      << " gx_fifo=" << global_gx_state().last_fifo_bytes()
+                      << " pcm=" << ast.game_pcm_nonzero_frames << "/" << ast.game_pcm_total_frames
+                      << " peak=" << ast.game_pcm_peak << "\n" << std::flush;
             last_mode = cur_mode;
             last_submode = cur_sub;
         }
         if (max_frames > 0 && frames >= max_frames) {
-            std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!\n" << std::flush;
+            const auto ast = audio.status();
+            std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!"
+                      << " (audio pcm_nonzero=" << ast.game_pcm_nonzero_frames
+                      << "/" << ast.game_pcm_total_frames
+                      << ", peak=" << ast.game_pcm_peak << ")\n" << std::flush;
             std::exit(0);
         }
     });

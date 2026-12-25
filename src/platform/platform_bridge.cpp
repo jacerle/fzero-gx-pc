@@ -82,9 +82,6 @@ int64_t fzgx_os_time_ticks(void) {
 }
 
 void fzgx_vi_wait_for_retrace(void) {
-    if (fzgx::g_vi_retrace_hook) {
-        fzgx::g_vi_retrace_hook(); // host frame; pacing below keeps the game at the NTSC rate
-    }
     using clock = std::chrono::steady_clock;
     constexpr auto kNtscField = std::chrono::duration_cast<clock::duration>(std::chrono::nanoseconds(16'683'350));
     static clock::time_point next_retrace{};
@@ -94,7 +91,8 @@ void fzgx_vi_wait_for_retrace(void) {
     }
     const auto field_start = next_retrace - kNtscField;
     if (fzgx::g_vi_interp_hook) {
-        // Render intermediate interpolated frames while waiting for the next 59.94 Hz game tick.
+        // Render intermediate interpolated frames (prev -> cur) monotonically before the final
+        // alpha=1.0 retrace frame so >60 FPS motion never jumps backwards.
         while (true) {
             const auto cur = clock::now();
             if (cur >= next_retrace) {
@@ -103,11 +101,14 @@ void fzgx_vi_wait_for_retrace(void) {
             const float alpha = std::clamp(
                 std::chrono::duration<float>(cur - field_start).count() /
                     std::chrono::duration<float>(kNtscField).count(),
-                0.0f, 1.0f);
+                0.0f, 0.999f);
             if (!fzgx::g_vi_interp_hook(alpha)) {
                 break;
             }
         }
+    }
+    if (fzgx::g_vi_retrace_hook) {
+        fzgx::g_vi_retrace_hook(); // host frame (alpha=1.0); pacing below keeps the game at the NTSC rate
     }
     const auto after = clock::now();
     if (after < next_retrace) {
