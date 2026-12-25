@@ -8,6 +8,16 @@
  #include "game/mode.h"
  #include "dol/av_model.h"
  #include "layout_check.h"
+@@ -990,7 +991,8 @@
+             return rob_acce_table[i].name;
+         }
+     }
+-    return NULL;
++    /* fzgx-pc: MSL sprintf("%s.skl", NULL) produces ".skl", whereas glibc produces "(null).skl". */
++    return (char *)"";
+ }
+ 
+ static inline int rob_has_hands_at_lod2(s32 id) {
 @@ -3252,6 +3253,7 @@
      archive_change_dir("motion");
      sprintf(path, "%s.skl", chara_name);

@@ -541,6 +541,43 @@ static void test_misc_converters(void) {
         assert(p_samp == 300u);
         assert(fx_delay_l == 60u && fx_delay_r == 120u && fx_out_s == 100u);
     }
+
+    /* snd PACK waveOffset: header stores last_index, so SndWave[0..last_index] inclusive must swap. */
+    {
+        u8 pack[0x200];
+        u8 *bank = pack + 0xC0;
+        u8 *wav = bank + 0x40;
+        u8 *w0 = wav + 4;
+        u8 *w1 = wav + 4 + 0x44;
+        u32 w0_off, w1_off, w1_lend, w1_off2;
+        u16 w1_rate;
+
+        memset(pack, 0, sizeof(pack));
+        put_be32(pack + 0x00, 0x67636178u); /* 'gcax' */
+        put_be32(pack + 0x04, 0x4454504Bu); /* 'DTPK' */
+        put_be32(pack + 0x08, 0x02280000u);
+        put_be32(pack + 0xA4, 0x54424C44u); /* 'TBLD' */
+        put_be32(pack + 0xAC, 0x100u);      /* bankDataSize */
+
+        put_be32(bank + 0x38, 0x40u); /* waveOffset */
+        put_be32(wav + 0, 1u);        /* last_index = 1 -> 2 waves: w0, w1 */
+        put_be32(w0 + 0x00, 0x00010000u);
+        put_be32(w1 + 0x00, 0x005DA840u); /* offset */
+        put_be32(w1 + 0x08, 0x0006B99Au); /* loop_end */
+        put_be16(w1 + 0x3C, 44100u);      /* rate */
+        put_be32(w1 + 0x40, 0x00035CCEu); /* offset2 */
+
+        fzgx_snd_pack_to_host_order(pack, sizeof(pack));
+
+        memcpy(&w0_off, w0 + 0x00, 4u);
+        memcpy(&w1_off, w1 + 0x00, 4u);
+        memcpy(&w1_lend, w1 + 0x08, 4u);
+        memcpy(&w1_rate, w1 + 0x3C, 2u);
+        memcpy(&w1_off2, w1 + 0x40, 4u);
+        assert(w0_off == 0x00010000u);
+        assert(w1_off == 0x005DA840u && w1_lend == 0x0006B99Au);
+        assert(w1_rate == 44100u && w1_off2 == 0x00035CCEu);
+    }
 }
 
 static void test_save_and_ghost_converters(void) {

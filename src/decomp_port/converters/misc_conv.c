@@ -539,14 +539,14 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
         }
     }
 
-    /* 4. Wave table (waveOffset): u32 count, followed by SndWave[count] (0x44 bytes each) */
+    /* 4. Wave table (waveOffset): u32 last_index, followed by SndWave[0..last_index] (0x44 bytes each) */
     if (wave_off != 0u && wave_off + 4u <= bank_size) {
         u8 *wav = bank + wave_off;
         u32 count;
         swap_u32_at(wav, 0u);
         memcpy(&count, wav, 4u);
         if (count < 4096u) {
-            for (i = 0u; i < (size_t)count; i++) {
+            for (i = 0u; i <= (size_t)count; i++) {
                 u8 *w = wav + 4u + i * 0x44u;
                 u32 c;
                 if (w + 0x44u > bank_end) {

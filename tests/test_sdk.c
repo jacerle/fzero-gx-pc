@@ -5,6 +5,9 @@
  */
 
 #include "fzgx_port/dolphin_sdk.h"
+#include "sasnd/sasnd.h"
+#include "sasnd/sasnd_modes.h"
+extern void SndReleaseVoice(u32 index);
 #include "fzgx_port/ppc_state.h"
 #include "sdk/sdk_internal.h"
 
@@ -402,6 +405,27 @@ static void test_rel_registry(void) {
     fzgx_rel_reset();
 }
 
+static void test_sasnd_track_release(void) {
+    SndState *saved = sndState;
+    SndState st;
+    memset(&st, 0, sizeof(st));
+    sndState = &st;
+
+    st.voice[0].type = SND_VOICE_TRACK;
+    st.voice[0].releaseCountOrStage = 31u;
+    SndReleaseVoice(0u);
+    assert(st.voice[0].playState == SND_PLAY_RELEASING);
+    assert(st.voice[0].step == -30);
+
+    st.voice[1].type = SND_VOICE_TRACK;
+    st.voice[1].releaseCountOrStage = 0u;
+    SndReleaseVoice(1u);
+    assert(st.voice[1].playState == SND_PLAY_RELEASING);
+    assert(st.voice[1].step == -960);
+
+    sndState = saved;
+}
+
 void fzgx_test_native_sdk(void) {
     test_os();
     test_dvd();
@@ -412,6 +436,7 @@ void fzgx_test_native_sdk(void) {
     test_os_thread_cache();
     test_ai_dsp_exi_si_lg();
     test_rel_registry();
+    test_sasnd_track_release();
 }
 
 static int s_stale_reads;

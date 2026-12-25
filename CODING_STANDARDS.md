@@ -7,6 +7,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Replace hardcoded 32-bit byte-offset indexing (`((u8 *)ptr)[0x...]`) into pointer-bearing decomp structs with named struct fields so 64-bit pointer growth never silently reads the wrong member.
 - Patch single-threaded busy-waits on interrupt/AX/VI callback flags with `OSGetTick()` timeouts (e.g. `sound_wait_callback()`) to invoke or pump the callback synchronously instead of spinning into timeout/restart paths.
 - Keep paired display-mode queries in lockstep (e.g. `screen_is_wide()` and `screen_get_mode()` in `prog.c.patch`) so widescreen UI placement and `SPRITE_WIDE_ANCHOR` scaling agree.
+- Preserve signed integer types when adding div-by-zero guards to decomp expressions (e.g. `s32 rc` for `-960 / rc` in `sasnd_voice.c.patch`) so negative numerators stay signed, and return `""` instead of `NULL` from string helpers passed to `sprintf("%s...")` to match PowerPC/MSL instead of glibc's `"(null)"`.
 
 ## Native Dolphin SDK (`src/sdk/`) & GX Bridge (`src/video/`)
 - Match upstream signatures from `/home/erlend/Projects/fzero-gx-decomp/include/dolphin/` and `include/dol/` directly; add declarations to `include/fzgx_port/dolphin_sdk.h` only when upstream omits them.
@@ -19,7 +20,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Flush CPU-side writes to registered GX texture buffers via `DCStoreRange()`/`DCFlushRange()` so `fzgx_gx_invalidate_tex_ptr()` bumps the live texture generation for Vulkan re-upload.
 
 ## Host-Order Asset Converters (`src/decomp_port/converters/`)
-- Verify binary table header widths (e.g. `u8` vs `u32` counts), enum values, and record layouts against upstream headers and retail assets, and deduplicate shared record offsets so in-place byte-swaps are never applied twice.
+- Verify binary table header widths (`u8` vs `u32`), inclusive `0..last_index` bounds (`last_index + 1` entries, as in `SndBank` wave/track/seq/fx tables), enum values, and record layouts against upstream headers and retail assets, and deduplicate shared record offsets so in-place byte-swaps are never applied twice.
 
 ## Host Subsystems (Input & Shaders)
 - Route all host gamepad rumble through `RumbleLimiter` (`src/input/rumble_limiter.hpp`) so `PADControlMotor` 60 Hz repeats and `RUMBLE_HALF` PWM stay rate-limited and deduplicated while stops go out immediately; honour `ControllerPortConfig::rumble_enabled` and resolve the port's bound `SDL_JoystickID`.
