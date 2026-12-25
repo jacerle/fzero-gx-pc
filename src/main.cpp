@@ -75,7 +75,7 @@ int run_headless_smoke() {
     std::string vk_summary;
     VulkanRenderer::headless_probe(vk_summary);
 
-    std::cout << "[smoke] fzero-gx-pc Milestone 3 headless check\n";
+    std::cout << "[smoke] fzero-gx-pc (" << FZGX_GIT_SHA << ") headless check\n";
     std::cout << "[smoke] Config dir: " << paths.config_dir << "\n";
     std::cout << "[smoke] RVZ Zstandard: v" << ZSTD_versionString() << "\n";
     std::cout << "[smoke] FFmpeg Sofdec: " << (SofdecPlayer::is_ffmpeg_supported() ? "Enabled" : "Disabled") << "\n";
@@ -126,11 +126,16 @@ void install_crash_handler() {
 }
 #endif
 
-int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_advance) {
+int run_headless_boot(const char* rom_path_override,
+                      int max_frames,
+                      bool auto_advance,
+                      int dump_gx_frame,
+                      const char* card_dir_override) {
     using namespace fzgx;
 #if defined(__linux__)
     install_crash_handler();
 #endif
+    std::cout << "[headless-boot] Build: " << FZGX_GIT_SHA << "\n";
 
     const AppPaths paths = resolve_app_paths();
     std::string err;
@@ -174,8 +179,17 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
     }
 
     GciCardManager card;
-    card.mount_slot(0, cfg.card_slot_a_dir.empty() ? paths.card_slot_a_dir : std::filesystem::path(cfg.card_slot_a_dir));
-    card.mount_slot(1, cfg.card_slot_b_dir.empty() ? paths.card_slot_b_dir : std::filesystem::path(cfg.card_slot_b_dir));
+    if (card_dir_override && card_dir_override[0] != '\0') {
+        const std::filesystem::path base(card_dir_override);
+        std::error_code ec;
+        std::filesystem::create_directories(base / "slot_a", ec);
+        std::filesystem::create_directories(base / "slot_b", ec);
+        card.mount_slot(0, base / "slot_a");
+        card.mount_slot(1, base / "slot_b");
+    } else {
+        card.mount_slot(0, cfg.card_slot_a_dir.empty() ? paths.card_slot_a_dir : std::filesystem::path(cfg.card_slot_a_dir));
+        card.mount_slot(1, cfg.card_slot_b_dir.empty() ? paths.card_slot_b_dir : std::filesystem::path(cfg.card_slot_b_dir));
+    }
 
     InputManager input;
     AudioEngine audio;
@@ -184,7 +198,7 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
     int frames = 0;
     int16_t last_mode = -1;
     int16_t last_submode = -1;
-    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance] {
+    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance, dump_gx_frame] {
         ++frames;
         if (auto_advance) {
             PadState p{};
@@ -209,6 +223,35 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
         }
         const int16_t cur_mode = ::mode_current;
         const int16_t cur_sub = ::mode_current_submode;
+        if (dump_gx_frame > 0 && frames == dump_gx_frame) {
+            const auto gx_frame = global_gx_state().completed_frame();
+            std::cout << "[gx-dump] frame=" << frames << " items=" << gx_frame.items.size()
+                      << " verts=" << gx_frame.vertices.size() << "\n";
+            size_t shown = 0;
+            for (const auto& it : gx_frame.items) {
+                if (it.type != GxCommandItem::Type::Draw) continue;
+                const auto& d = it.draw;
+                GxStateProcessor::LiveTextureDesc desc{};
+                const bool found = global_gx_state().lookup_texture(d.tex_ids[0], desc);
+                const auto& st0 = d.tev.stages[0];
+                std::cout << "  draw[" << shown << "] tex=" << d.tex_ids[0]
+                          << (found ? ("(" + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
+                                       " fmt=" + std::to_string(desc.gx_fmt) + ")")
+                                    : "(unregistered)")
+                          << " blend=" << static_cast<int>(d.blend)
+                          << " stages=" << d.tev.num_stages
+                          << " st0(map=" << int(st0.tex_map)
+                          << ",cin=" << int(st0.color_in[0]) << "," << int(st0.color_in[1]) << ","
+                          << int(st0.color_in[2]) << "," << int(st0.color_in[3])
+                          << ",ain=" << int(st0.alpha_in[0]) << "," << int(st0.alpha_in[1]) << ","
+                          << int(st0.alpha_in[2]) << "," << int(st0.alpha_in[3]) << ")"
+                          << " sw0=" << int(d.tev.swap_table[0][0]) << int(d.tev.swap_table[0][1])
+                          << int(d.tev.swap_table[0][2]) << int(d.tev.swap_table[0][3])
+                          << " idx=" << d.index_count << "\n";
+                if (++shown >= 32) break;
+            }
+            std::cout << std::flush;
+        }
         if (cur_mode != last_mode || cur_sub != last_submode || frames == 1 || (frames % 60) == 0) {
             const auto gx_frame = global_gx_state().completed_frame();
             const auto ast = audio.status();
@@ -555,17 +598,29 @@ int main(int argc, char* argv[]) {
             const char* rom = nullptr;
             int max_frames = 180;
             bool auto_advance = false;
+            int dump_gx_frame = -1;
+            const char* card_dir = nullptr;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 rom = argv[++i];
             }
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 max_frames = std::atoi(argv[++i]);
             }
-            if (i + 1 < argc && std::strcmp(argv[i + 1], "--auto-advance") == 0) {
-                auto_advance = true;
-                ++i;
+            while (i + 1 < argc) {
+                if (std::strcmp(argv[i + 1], "--auto-advance") == 0) {
+                    auto_advance = true;
+                    ++i;
+                } else if (std::strcmp(argv[i + 1], "--dump-gx-frame") == 0 && i + 2 < argc) {
+                    dump_gx_frame = std::atoi(argv[i + 2]);
+                    i += 2;
+                } else if (std::strcmp(argv[i + 1], "--card-dir") == 0 && i + 2 < argc) {
+                    card_dir = argv[i + 2];
+                    i += 2;
+                } else {
+                    break;
+                }
             }
-            return run_headless_boot(rom, max_frames, auto_advance);
+            return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frame, card_dir);
         }
         if (std::strcmp(argv[i], "--inspect-asset") == 0 && i + 2 < argc) {
             return run_inspect_asset(argv[i + 1], argv[i + 2]);

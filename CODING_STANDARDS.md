@@ -9,7 +9,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Match upstream signatures from `/home/erlend/Projects/fzero-gx-decomp/include/dolphin/` and `include/dol/` directly; add declarations to `include/fzgx_port/dolphin_sdk.h` only when upstream omits them.
 - Route asynchronous completions (DMA, DVD, CARD, ARQ) through `fzgx_sdk_defer()` and pump them at wait/poll points via `fzgx_sdk_pump()` so critical sections under `OSDisableInterrupts()` match retail behavior.
 - Provide a reset helper (e.g. `fzgx_ar_reset()`, `fzgx_rel_reset()`) for stateful SDK subsystems so unit tests and repeated boots start clean.
-- Match GameCube GX hardware semantics rather than OpenGL defaults (CW front-face winding under Y-flipped Vulkan projection, `GX_TF_I4`/`GX_TF_I8` alpha=`I`, flushing queued FIFO commands before sideband texture/state binds, and routing display lists through `GXCallDisplayList` instead of 32-bit `0x40` FIFO packets).
+- Match GameCube GX hardware semantics rather than OpenGL defaults (CW front-face winding under Y-flipped Vulkan projection, `GX_TF_I4`/`GX_TF_I8` alpha=`I`, retail `GXInit.c` register defaults such as `tevKsel` swap tables, `GENMODE` (`0x00`) as sole authority for TEV stage count, flushing queued FIFO commands before sideband texture/state binds, and routing display lists through `GXCallDisplayList` instead of 32-bit `0x40` FIFO packets).
 
 ## Testing
 - Add unit tests in `tests/` for every new SDK subsystem, GX decoder path, asset extractor/mount behavior, or asset converter.

@@ -985,7 +985,6 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
             st.alpha_scale = static_cast<uint8_t>((reg_val >> 20) & 3u);
             st.alpha_out_reg = static_cast<uint8_t>((reg_val >> 22) & 3u);
         }
-        tev_.num_stages = std::max(tev_.num_stages, stage + 1u);
     } else if (reg_id >= 0xE0u && reg_id <= 0xE7u) { // TEVREG0..3 / KONST0..3 LO/HI
         const uint32_t ridx = (reg_id - 0xE0u) >> 1;
         const bool is_konst = (reg_val & 0x00800000u) != 0;

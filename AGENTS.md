@@ -3,7 +3,7 @@
 ## Verification & Tooling
 
 - Build, test, and smoke-check (also enforces `-Werror` on port code and a clean decomp tree): `./tools/check.sh`.
-- Flatpak bundle build (Freedesktop 26.08): `./tools/build_flatpak.sh` (logs to `build/flatpak-build.log`; pass `--user` or `--system` explicitly when invoking `flatpak run`).
+- Flatpak bundle build (Freedesktop 26.08): `./tools/build_flatpak.sh` (logs to `build/flatpak-build.log`, auto-reinstalls an existing `--user` install unless `--no-install` is passed; pass `--user` or `--system` explicitly when invoking `flatpak run`).
 - Link-symbol burndown across all 19 `libfzgx_*.a` archives: `python3 tools/link_audit.py [--category gx|audio|other|all]`.
 
 ## Context Pointers

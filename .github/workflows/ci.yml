@@ -26,7 +26,7 @@ jobs:
             libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
 
       - name: Configure
-        run: cmake --preset linux-debug
+        run: cmake --preset linux-debug -DFZGX_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build --preset linux-debug
@@ -56,7 +56,7 @@ jobs:
         run: choco install glslang -y
 
       - name: Configure
-        run: cmake --preset windows-msvc-debug
+        run: cmake --preset windows-msvc-debug -DFZGX_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build --preset windows-msvc-debug

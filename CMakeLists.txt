@@ -224,6 +224,33 @@ add_library(fzgx_core STATIC
     src/platform/platform_bridge.cpp
     src/video/gx_state.cpp
 )
+if(NOT DEFINED FZGX_GIT_SHA OR FZGX_GIT_SHA STREQUAL "")
+    find_package(Git QUIET)
+    set(FZGX_GIT_SHA "unknown")
+    if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _fzgx_sha
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        if(_fzgx_sha)
+            set(FZGX_GIT_SHA "${_fzgx_sha}")
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" status --porcelain
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE _fzgx_dirty
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+            )
+            if(_fzgx_dirty)
+                set(FZGX_GIT_SHA "${FZGX_GIT_SHA}-dirty")
+            endif()
+        endif()
+    endif()
+endif()
+target_compile_definitions(fzgx_core PUBLIC FZGX_GIT_SHA="${FZGX_GIT_SHA}")
 target_include_directories(fzgx_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

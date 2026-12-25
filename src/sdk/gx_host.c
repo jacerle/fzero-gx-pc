@@ -1538,6 +1538,24 @@ GXFifoObj *GXInit(void *base, u32 size) {
         SET_REG_FIELD(gx->tevKsel[i / 2u], 8, 24, 0xF6u + i / 2u);
         SET_REG_FIELD(gx->tref[i / 2u], 8, 24, 0x28u + i / 2u);
     }
+    /* Match retail GXInit.c default TEV swap tables (SWAP0=RGBA, SWAP1=RRRA, SWAP2=GGGA, SWAP3=BBBA)
+     * so GXSetTevKColorSel/GXSetTevKAlphaSel writes to tevKsel[0..7] never clobber swap_table[0] to RRRR. */
+    SET_REG_FIELD(gx->tevKsel[0], 2, 0, GX_CH_RED);
+    SET_REG_FIELD(gx->tevKsel[0], 2, 2, GX_CH_GREEN);
+    SET_REG_FIELD(gx->tevKsel[1], 2, 0, GX_CH_BLUE);
+    SET_REG_FIELD(gx->tevKsel[1], 2, 2, GX_CH_ALPHA);
+    SET_REG_FIELD(gx->tevKsel[2], 2, 0, GX_CH_RED);
+    SET_REG_FIELD(gx->tevKsel[2], 2, 2, GX_CH_RED);
+    SET_REG_FIELD(gx->tevKsel[3], 2, 0, GX_CH_RED);
+    SET_REG_FIELD(gx->tevKsel[3], 2, 2, GX_CH_ALPHA);
+    SET_REG_FIELD(gx->tevKsel[4], 2, 0, GX_CH_GREEN);
+    SET_REG_FIELD(gx->tevKsel[4], 2, 2, GX_CH_GREEN);
+    SET_REG_FIELD(gx->tevKsel[5], 2, 0, GX_CH_GREEN);
+    SET_REG_FIELD(gx->tevKsel[5], 2, 2, GX_CH_ALPHA);
+    SET_REG_FIELD(gx->tevKsel[6], 2, 0, GX_CH_BLUE);
+    SET_REG_FIELD(gx->tevKsel[6], 2, 2, GX_CH_BLUE);
+    SET_REG_FIELD(gx->tevKsel[7], 2, 0, GX_CH_BLUE);
+    SET_REG_FIELD(gx->tevKsel[7], 2, 2, GX_CH_ALPHA);
 
     gx->iref = 0;
     SET_REG_FIELD(gx->iref, 8, 24, 0x27);

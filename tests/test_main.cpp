@@ -1052,6 +1052,7 @@ void test_gx_host_and_state_decoding() {
         assert(st.tev.stages[0].tex_map == 0u && st.tev.stages[0].tex_coord == 0u);
         assert(st.tev.stages[1].tex_map == 0xFFu);
         assert(st.tev.stages[0].tex_swap == 1u);
+        assert(st.tev.swap_table[0] == (std::array<uint8_t, 4>{0, 1, 2, 3}));
         assert(st.tev.swap_table[1] == (std::array<uint8_t, 4>{2, 1, 0, 3}));
         assert(st.tev.stages[1].kcolor_sel == 12u);
         assert(std::fabs(st.tev.tev_regs[2][0] - (0x40 / 255.0f)) < 1e-3f);
@@ -1127,6 +1128,20 @@ void test_gx_host_and_state_decoding() {
         assert(std::fabs(fr.vertices[0].pos[2] - 0.0f) < 1e-4f);
         assert(std::fabs(fr.vertices[2].uv0[0] - 1.0f) < 1e-4f);
         assert(std::fabs(fr.vertices[2].uv0[1] - 1.0f) < 1e-4f);
+
+        // Writing BP 0xC3 (TEV stage 1 alpha/swap) must not inflate num_stages past GENMODE (0x00)
+        std::vector<uint8_t> bp_stage_test;
+        auto push_bp_raw = [&](uint32_t val) {
+            bp_stage_test.push_back(0x61u);
+            bp_stage_test.push_back(static_cast<uint8_t>((val >> 24) & 0xFFu));
+            bp_stage_test.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            bp_stage_test.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            bp_stage_test.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        push_bp_raw(0x00000000u); // GENMODE: num_tev = 0 -> 1 stage
+        push_bp_raw(0xC3000000u); // TEV stage 1 alpha/swap reset
+        assert(gx.submit_fifo_bytes(bp_stage_test, &err));
+        assert(gx.decoded_state().tev.num_stages == 1u);
 
         // Malformed opcode increments fifo_error_count()
         const uint8_t bad_fifo[] = {0x40u};

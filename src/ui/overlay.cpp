@@ -512,9 +512,9 @@ void OverlayUI::draw_hud_badge() {
         } else {
             mode_lbl = "Calibration Mode";
         }
-        ImGui::Text("FPS: %.1f (%.2f ms) | GX %ux%u | %s | [%s / Guide: Menu]",
+        ImGui::Text("FPS: %.1f (%.2f ms) | GX %ux%u | %s | %s | [%s / Guide: Menu]",
                     d.current_fps, d.avg_frame_ms, d.internal_width, d.internal_height,
-                    mode_lbl.c_str(), config_.overlay_hotkey.c_str());
+                    mode_lbl.c_str(), FZGX_GIT_SHA, config_.overlay_hotkey.c_str());
     }
     ImGui::End();
 }
