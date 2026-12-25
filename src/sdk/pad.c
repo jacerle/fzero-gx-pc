@@ -65,6 +65,16 @@ void PADControlMotor(s32 chan, u32 command) {
     }
 }
 
+void PADControlAllMotors(u32 *commands) {
+    u32 chan;
+    if (commands == NULL) {
+        return;
+    }
+    for (chan = 0; chan < PAD_MAX_CONTROLLERS; chan++) {
+        PADControlMotor((s32)chan, commands[chan]);
+    }
+}
+
 void PADSetSpec(u32 spec) {
     (void)spec; /* selects retail SI response decoding; host input is already decoded */
 }

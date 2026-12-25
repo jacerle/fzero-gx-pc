@@ -6,7 +6,9 @@
 /* PADSetAnalogMode argument used by retail fn_800058D8. */
 #define FZGX_RETAIL_PAD_ANALOG_MODE 3u
 
-const FzgxGameEntry fzgx_main_module_entry = NULL;
+extern void fzgx_game_main_entry(void);
+
+const FzgxGameEntry fzgx_main_module_entry = fzgx_game_main_entry;
 
 FzgxBootResult fzgx_boot_main(FzgxGameEntry entry) {
     if (!DVDCheckDisk()) {

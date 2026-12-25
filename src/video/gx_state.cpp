@@ -408,6 +408,7 @@ GxStateProcessor::GxStateProcessor() {
 
 void GxStateProcessor::reset_state() {
     std::lock_guard lock(mu_);
+    live_textures_.clear();
     for (auto& mtx : pos_mtx_) {
         mtx = {1.0f, 0.0f, 0.0f, 0.0f,
                0.0f, 1.0f, 0.0f, 0.0f,
@@ -1170,6 +1171,28 @@ GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {
 GxStateProcessor& global_gx_state() {
     static GxStateProcessor instance;
     return instance;
+}
+
+void GxStateProcessor::register_texture(int32_t tex_id,
+                                        const void* data,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        uint32_t gx_fmt) {
+    if (tex_id <= 0 || !data || width == 0 || height == 0) {
+        return;
+    }
+    std::lock_guard lock(mu_);
+    live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt};
+}
+
+bool GxStateProcessor::lookup_texture(int32_t tex_id, LiveTextureDesc& out) const {
+    std::lock_guard lock(mu_);
+    auto it = live_textures_.find(tex_id);
+    if (it == live_textures_.end()) {
+        return false;
+    }
+    out = it->second;
+    return true;
 }
 
 } // namespace fzgx

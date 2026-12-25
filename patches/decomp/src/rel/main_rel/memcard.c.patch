@@ -93,3 +93,41 @@
  #if VERSION != VERSION_JPN
                      ((McFile *)ctx->work->fileBuffer)[ctx->entry_count - 1].corrupt = 0;
  #endif
+@@ -8014,14 +8032,14 @@
+ 
+     strcpy((char *)dat_name, type_name);
+     strcat((char *)dat_name, ".dat");
+-    if (memcard_open_file(card, dat_name, entry + 0x10) == 0) {
+-        memcard_close_file(entry + 0x10);
++    if (memcard_open_file(card, dat_name, &memcard_slots[card].fileInfo) == 0) {
++        memcard_close_file(&memcard_slots[card].fileInfo);
+         flags |= 1 << MEMCARD_FILE_GAME;
+     } else {
+         strcpy((char *)probe_name, type_name);
+         strcat((char *)probe_name, ".000");
+-        if (memcard_open_file(card, probe_name, entry + 0x10) == 0) {
+-            memcard_close_file(entry + 0x10);
++        if (memcard_open_file(card, probe_name, &memcard_slots[card].fileInfo) == 0) {
++            memcard_close_file(&memcard_slots[card].fileInfo);
+             flags |= 1 << MEMCARD_FILE_GAME;
+         } else {
+             flags &= ~(1 << MEMCARD_FILE_GAME);
+@@ -8031,14 +8049,14 @@
+     type_name = memcard_file_types[MEMCARD_FILE_GARAGE].name;
+     strcpy((char *)dat_name, type_name);
+     strcat((char *)dat_name, ".dat");
+-    if (memcard_open_file(card, dat_name, entry + 0x10) == 0) {
+-        memcard_close_file(entry + 0x10);
++    if (memcard_open_file(card, dat_name, &memcard_slots[card].fileInfo) == 0) {
++        memcard_close_file(&memcard_slots[card].fileInfo);
+         flags |= 1 << MEMCARD_FILE_GARAGE;
+     } else {
+         strcpy((char *)probe_name, type_name);
+         strcat((char *)probe_name, ".000");
+-        if (memcard_open_file(card, probe_name, entry + 0x10) == 0) {
+-            memcard_close_file(entry + 0x10);
++        if (memcard_open_file(card, probe_name, &memcard_slots[card].fileInfo) == 0) {
++            memcard_close_file(&memcard_slots[card].fileInfo);
+             flags |= 1 << MEMCARD_FILE_GARAGE;
+         } else {
+             flags &= ~(1 << MEMCARD_FILE_GARAGE);

@@ -901,6 +901,10 @@ void GxVulkanBackend::destroy_scene_resources() {
         destroy_texture(t);
     }
     efb_textures_.clear();
+    for (auto& [id, t] : live_textures_) {
+        destroy_texture(t);
+    }
+    live_textures_.clear();
     live_mat_cache_.clear();
 
     if (mat_desc_pool_ != VK_NULL_HANDLE) {
@@ -1547,6 +1551,29 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                     if (id >= 0 && static_cast<size_t>(id) < scene_textures_.size() &&
                         scene_textures_[static_cast<size_t>(id)].valid) {
                         return scene_textures_[static_cast<size_t>(id)].view;
+                    }
+                    if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+                        auto lit = live_textures_.find(id);
+                        if (lit != live_textures_.end()) {
+                            return lit->second.valid ? lit->second.view : white_fallback_.view;
+                        }
+                        GxStateProcessor::LiveTextureDesc desc{};
+                        if (global_gx_state().lookup_texture(id, desc) && desc.data &&
+                            desc.width > 0 && desc.width <= 1024 && desc.height > 0 && desc.height <= 1024) {
+                            const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
+                            const size_t src_bytes = gx_texture_mip0_bytes(desc.width, desc.height, fmt);
+                            std::vector<uint8_t> rgba;
+                            GpuTexture gpu_tex{};
+                            if (src_bytes > 0 &&
+                                decode_gx_texture(
+                                    std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
+                                    desc.width, desc.height, fmt, rgba, nullptr) &&
+                                upload_rgba_texture(desc.width, desc.height, rgba.data(), gpu_tex)) {
+                                live_textures_[id] = gpu_tex;
+                                return gpu_tex.view;
+                            }
+                            live_textures_[id] = GpuTexture{};
+                        }
                     }
                     return white_fallback_.view;
                 };

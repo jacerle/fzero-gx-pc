@@ -241,3 +241,15 @@ u32 DVDGetTransferredSize(DVDCommandBlock *block) {
 BOOL DVDCheckDisk(void) {
     return fzgx_dvd_entry_info(0, NULL, NULL, NULL) ? TRUE : FALSE;
 }
+
+BOOL DVDCancelAsync(DVDCommandBlock *block, DVDCBCallback callback) {
+    if (block == NULL) {
+        return FALSE;
+    }
+    block->state = DVD_STATE_CANCELED;
+    if (callback != NULL) {
+        block->callback = callback;
+        fzgx_sdk_defer(complete_block, block, DVD_RESULT_CANCELED, 0);
+    }
+    return TRUE;
+}

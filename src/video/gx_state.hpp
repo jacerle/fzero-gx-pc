@@ -7,6 +7,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fzgx {
@@ -262,6 +263,15 @@ public:
     void set_textures_enabled(bool enabled);
     void bind_texture(uint32_t tex_map, int32_t tex_id);
 
+    struct LiveTextureDesc {
+        const void* data{nullptr};
+        uint32_t width{0};
+        uint32_t height{0};
+        uint32_t gx_fmt{0};
+    };
+    void register_texture(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt);
+    bool lookup_texture(int32_t tex_id, LiveTextureDesc& out) const;
+
     // Immediate primitive submission (GXBegin / GXPosition / GXEnd style)
     void begin_primitive(uint8_t gx_prim_opcode, bool has_vertex_color = true, bool env_map_uv1 = false);
     void push_vertex(const GxVertex& v);
@@ -374,6 +384,7 @@ private:
 
     GxFrameCommands active_{};
     GxFrameCommands completed_{};
+    std::unordered_map<int32_t, LiveTextureDesc> live_textures_;
 };
 
 GxStateProcessor& global_gx_state();

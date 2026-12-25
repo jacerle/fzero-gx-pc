@@ -1,20 +1,64 @@
 --- a/src/rel/main_rel/_prolog.c
 +++ b/src/rel/main_rel/_prolog.c
-@@ -772,7 +772,7 @@ void main_load_car_data(void) {
-                     *dst = PPC_LWBRX(machine, w * 4);
-                 }
-             }
+@@ -760,37 +760,33 @@
+     if (som_decode_file_sync(path, data, data - 0x2000) != 0) {
+         OSSetArenaHi(data);
+         mem_util_set(path, 0, 12);
+-        /* 0x23800000, 0x6000 */
+-        mmu_map_range(calc_mul_sub_add(224, 0x280000, 0xFF953892, 0x153892), (uintptr_t)data, calc_mul_sub_add(60, 400, 0, 576), 0, 0, 3);
+-
+-        /* the 41 machines, last id first, each taking the next name from 0x23801CE0 */
+-        name = (char *)(calc_mul_sub_add(458, 0x140000, 0x645892, 0x1C5892) + offsetof(CarData, machine_names));
+-        for (i = 0; i < calc_mul_sub_add(10, 8, 54, 15); i++) {
+-            machine = (u32 *)(data + calc_mul_sub_add(3, 8, 4, 20) * sizeof(MachineParameterRecord) - i * sizeof(MachineParameterRecord));
+-            for (w = 0, dst = machine; w < 45; dst++, w++) {
+-                if (w != 18) {
+-                    *dst = PPC_LWBRX(machine, w * 4);
+-                }
+-            }
 -            machine[0] = (u32)name;
-+            ((MachineParameterRecord *)machine)->name = name;
++        /* Map fixed CAR_DATA region (0x23800000) large enough for 64-bit host CarData layout. */
++        mmu_map_range(0x23800000u, 0, (u32)sizeof(CarData), 0, 0, 3);
++        memset(CAR_DATA, 0, sizeof(CarData));
++        memcpy(CAR_DATA->machine_names, data + 0x1CE0, sizeof(CAR_DATA->machine_names));
++        memcpy(CAR_DATA->parts_name, data + 0x53C0, sizeof(CAR_DATA->parts_name));
++
++        /* Unpack 0xB4-byte LE disc records into 64-bit host MachineParameterRecord entries. */
++        name = CAR_DATA->machine_names;
++        for (i = 0; i < 41; i++) {
++            u32 idx = 40 - i;
++            const u8 *raw = data + idx * 0xB4u;
++            CAR_DATA->machines[idx].name = name;
++            memcpy(&CAR_DATA->machines[idx].weight, raw + 4u, 0xB0u);
              name += strlen(name) + 1;
          }
  
-@@ -788,7 +788,7 @@ void main_load_car_data(void) {
-                         *dst = PPC_LWBRX(part, w * 4);
-                     }
-                 }
+-        /* the custom parts from 0x1F04: 25 bodies, 25 cockpits, 25 boosters, all named 0x238053C0 */
+-        name = (char *)(calc_mul_sub_add(458, 0x140000, 0x645892, 0x1C5892) + offsetof(CarData, parts_name));
+-        size = (uintptr_t)data + offsetof(CarData, bodies); /* size is free again: it holds the parts base (retail register order) */
+-        for (j = 0; j < 3; j++) {
+-            group = (u8 *)size + j * calc_mul_sub_add(6, 2, j + 7, j + 20) * sizeof(MachineParameterRecord);
+-            for (i = 0; i < calc_mul_sub_add(2, 6, 7, 20); i++) {
+-                part = (u32 *)(group + calc_mul_sub_add(10, 3, 8, 2) * sizeof(MachineParameterRecord) - i * sizeof(MachineParameterRecord));
+-                for (w = 0, dst = part; w < 45; dst++, w++) {
+-                    if (w != 18) {
+-                        *dst = PPC_LWBRX(part, w * 4);
+-                    }
+-                }
 -                part[0] = (u32)name;
-+                ((MachineParameterRecord *)part)->name = name;
-             }
-         }
+-            }
+-        }
++        name = CAR_DATA->parts_name;
++        for (i = 0; i < 25; i++) {
++            u32 idx = 24 - i;
++            CAR_DATA->bodies[idx].name = name;
++            memcpy(&CAR_DATA->bodies[idx].weight, data + 0x1F04u + idx * 0xB4u + 4u, 0xB0u);
++            CAR_DATA->cockpits[idx].name = name;
++            memcpy(&CAR_DATA->cockpits[idx].weight, data + 0x3098u + idx * 0xB4u + 4u, 0xB0u);
++            CAR_DATA->boosters[idx].name = name;
++            memcpy(&CAR_DATA->boosters[idx].weight, data + 0x422Cu + idx * 0xB4u + 4u, 0xB0u);
++        }
++        (void)j; (void)w; (void)dst; (void)machine; (void)part; (void)group;
  
+         DCFlushRange(data, calc_mul_sub_add(60, 400, 0, 576));
+         mmu_set_write_protect((uintptr_t)data, calc_mul_sub_add(60, 400, 0, 576), 1);

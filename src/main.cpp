@@ -11,6 +11,7 @@
 #include "platform/platform_services.hpp"
 #include "save/gci_card.hpp"
 #include "ui/overlay.hpp"
+#include "video/gx_state.hpp"
 #include "video/sofdec_player.hpp"
 #include "video/vulkan_renderer.hpp"
 
@@ -29,6 +30,19 @@
 #include <string>
 #include <thread>
 #include <utility>
+
+#if defined(__linux__)
+#include <csignal>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <unistd.h>
+#endif
+
+extern "C" {
+extern int16_t mode_current;
+extern int16_t mode_current_submode;
+extern uint32_t game_total_frame_count;
+}
 
 namespace {
 
@@ -68,6 +82,129 @@ int run_headless_smoke() {
     std::cout << "[smoke] Card Slot B: " << card.slot_dir(1) << " (" << card.files(1).size() << " .gci)\n";
     std::cout << "[smoke] Vulkan probe: " << vk_summary << "\n";
     return 0;
+}
+
+#if defined(__linux__)
+void crash_signal_handler(int sig, siginfo_t* info, void* /*ucontext*/) {
+    std::fprintf(stderr, "\n[crash] Signal %d at addr %p\n", sig, info ? info->si_addr : nullptr);
+    void* frames[32];
+    int count = backtrace(frames, 32);
+    for (int i = 0; i < count; ++i) {
+        Dl_info dli{};
+        if (dladdr(frames[i], &dli) && dli.dli_fbase) {
+            const uintptr_t rel = reinterpret_cast<uintptr_t>(frames[i]) - reinterpret_cast<uintptr_t>(dli.dli_fbase);
+            std::fprintf(stderr, "  #%02d %p (offset 0x%lx in %s %s)\n",
+                         i, frames[i], static_cast<unsigned long>(rel),
+                         dli.dli_fname ? dli.dli_fname : "?",
+                         dli.dli_sname ? dli.dli_sname : "?");
+        } else {
+            std::fprintf(stderr, "  #%02d %p\n", i, frames[i]);
+        }
+    }
+    std::fflush(stderr);
+    _exit(128 + sig);
+}
+
+void install_crash_handler() {
+    struct sigaction sa{};
+    sa.sa_sigaction = crash_signal_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+}
+#endif
+
+int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_advance) {
+    using namespace fzgx;
+#if defined(__linux__)
+    install_crash_handler();
+#endif
+
+    const AppPaths paths = resolve_app_paths();
+    std::string err;
+    ensure_app_directories(paths, &err);
+
+    AppConfig cfg;
+    load_config(paths.config_file, cfg, &err);
+
+    const std::string rom_path =
+        (rom_path_override && rom_path_override[0] != '\0') ? std::string(rom_path_override) : cfg.rom_path;
+    if (rom_path.empty()) {
+        std::cerr << "[headless-boot] No ROM path specified or configured.\n";
+        return 1;
+    }
+
+    DiscImage disc;
+    if (!disc.mount(rom_path, cfg.mod_override_dir, &err)) {
+        std::cerr << "[headless-boot] Disc mount failed: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[headless-boot] Mounted " << disc.header().game_id
+              << " (" << disc.file_count() << " FST files) from " << rom_path << "\n";
+
+    GciCardManager card;
+    card.mount_slot(0, cfg.card_slot_a_dir.empty() ? paths.card_slot_a_dir : std::filesystem::path(cfg.card_slot_a_dir));
+    card.mount_slot(1, cfg.card_slot_b_dir.empty() ? paths.card_slot_b_dir : std::filesystem::path(cfg.card_slot_b_dir));
+
+    InputManager input;
+    AudioEngine audio;
+    bind_platform_services(&disc, &input, &card, &audio);
+
+    int frames = 0;
+    int16_t last_mode = -1;
+    int16_t last_submode = -1;
+    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, max_frames, auto_advance] {
+        ++frames;
+        if (auto_advance) {
+            PadState p{};
+            p.connected = true;
+            // Scripted input sequence:
+            //  - Tap A, Left, A, START in rotation every 30 frames to pass Progressive,
+            //    Memory Card New File, Name Entry ("A" + START -> Left -> A -> Save GCI),
+            //    Title Screen (START), Main Menu (Grand Prix -> Ruby Cup -> Machine -> Mute City).
+            if (frames >= 320) {
+                const int step = (frames - 320) / 30;
+                const int phase = (frames - 320) % 30;
+                if (phase < 3) {
+                    switch (step % 4) {
+                    case 0: p.buttons = static_cast<uint16_t>(kGcBtnA); break;
+                    case 1: p.buttons = static_cast<uint16_t>(kGcBtnStart); break;
+                    case 2: p.buttons = static_cast<uint16_t>(kGcBtnLeft); break;
+                    case 3: p.buttons = static_cast<uint16_t>(kGcBtnA); break;
+                    }
+                }
+            }
+            input.set_synthetic_pad(0, p);
+        }
+        const int16_t cur_mode = ::mode_current;
+        const int16_t cur_sub = ::mode_current_submode;
+        if (cur_mode != last_mode || cur_sub != last_submode || frames == 1 || (frames % 60) == 0) {
+            const auto gx_frame = global_gx_state().completed_frame();
+            std::cout << "[headless-boot] frame=" << frames
+                      << " game_frame=" << ::game_total_frame_count
+                      << " mode=" << cur_mode
+                      << " submode=" << cur_sub
+                      << " gx_frames=" << global_gx_state().frames_ended()
+                      << " gx_draws=" << gx_frame.items.size()
+                      << " gx_verts=" << gx_frame.vertices.size()
+                      << " gx_fifo=" << global_gx_state().last_fifo_bytes() << "\n" << std::flush;
+            last_mode = cur_mode;
+            last_submode = cur_sub;
+        }
+        if (max_frames > 0 && frames >= max_frames) {
+            std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!\n" << std::flush;
+            std::exit(0);
+        }
+    });
+
+    const FzgxBootResult res = fzgx_boot_main(fzgx_main_module_entry);
+    std::cout << "[headless-boot] fzgx_boot_main returned " << static_cast<int>(res)
+              << " after " << frames << " frames.\n";
+    return res == FZGX_BOOT_ENTRY_RETURNED ? 0 : 1;
 }
 
 int run_inspect_asset(const char* rom_path, const char* fst_path) {
@@ -319,9 +456,13 @@ private:
 // Boots the native main.dol path. The game owns the thread until its entry returns; each
 // VIWaitForRetrace runs one host frame. Quitting mid-game ends the process from the hook,
 // since retail game code has no way back to the idle loop.
-void run_game_boot(HostLoop& host, fzgx::OverlayUI& overlay, const std::function<void()>& shutdown_app) {
+void run_game_boot(HostLoop& host,
+                   fzgx::VulkanRenderer& renderer,
+                   fzgx::OverlayUI& overlay,
+                   const std::function<void()>& shutdown_app) {
     overlay.set_game_running(true);
     overlay.set_boot_status({});
+    renderer.gx_backend().set_external_live_active(true);
     fzgx::set_vi_retrace_hook([&host, &shutdown_app] {
         if (!host.run_frame(false)) {
             shutdown_app();
@@ -330,6 +471,7 @@ void run_game_boot(HostLoop& host, fzgx::OverlayUI& overlay, const std::function
     });
     const FzgxBootResult result = fzgx_boot_main(fzgx_main_module_entry);
     fzgx::set_vi_retrace_hook({});
+    renderer.gx_backend().set_external_live_active(false);
     overlay.set_game_running(false);
 
     std::string status;
@@ -356,6 +498,22 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--headless-smoke") == 0) {
             return run_headless_smoke();
+        }
+        if (std::strcmp(argv[i], "--headless-boot") == 0) {
+            const char* rom = nullptr;
+            int max_frames = 180;
+            bool auto_advance = false;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                rom = argv[++i];
+            }
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                max_frames = std::atoi(argv[++i]);
+            }
+            if (i + 1 < argc && std::strcmp(argv[i + 1], "--auto-advance") == 0) {
+                auto_advance = true;
+                ++i;
+            }
+            return run_headless_boot(rom, max_frames, auto_advance);
         }
         if (std::strcmp(argv[i], "--inspect-asset") == 0 && i + 2 < argc) {
             return run_inspect_asset(argv[i + 1], argv[i + 2]);
@@ -435,7 +593,7 @@ int main(int argc, char* argv[]) {
 
     while (host.run_frame(true)) {
         if (overlay.consume_boot_request() || std::exchange(boot_on_start, false)) {
-            run_game_boot(host, overlay, shutdown_app);
+            run_game_boot(host, renderer, overlay, shutdown_app);
         }
     }
 

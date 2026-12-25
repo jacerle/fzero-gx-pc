@@ -117,6 +117,9 @@ public:
     void set_rumble(int port, float low_freq, float high_freq, uint32_t duration_ms);
 
     const PadState& port_state(int port) const;
+    void set_synthetic_pad(int port, const PadState& state) {
+        if (port >= 0 && port < 4) ports_[static_cast<size_t>(port)] = state;
+    }
     const std::array<PadState, 4>& all_ports() const { return ports_; }
     std::vector<std::string> connected_device_names() const;
     bool poll_overlay_gamepad_toggle();

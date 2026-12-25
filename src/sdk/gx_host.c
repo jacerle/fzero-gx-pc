@@ -885,9 +885,15 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id) {
     if (map < 4u && !s_dl_active) {
         int32_t tex_id = -1;
         if (handle_id > 0u && handle_id <= s_tex_handle_count) {
-            tex_id = s_tex_is_efb[handle_id]
-                         ? (int32_t)(FZGX_EFB_TEX_ID_BASE + handle_id)
-                         : (int32_t)handle_id;
+            if (s_tex_is_efb[handle_id]) {
+                tex_id = (int32_t)(FZGX_EFB_TEX_ID_BASE + handle_id);
+            } else {
+                u32 w = (t->image0 & 0x3FFu) + 1u;
+                u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
+                u32 fmt = (t->image0 >> 20) & 0xFu;
+                tex_id = (int32_t)handle_id;
+                fzgx_gx_register_texture(tex_id, s_tex_ptrs[handle_id], w, h, fmt);
+            }
         }
         fzgx_gx_bind_texture(map, tex_id);
     }
@@ -1232,6 +1238,7 @@ void GXCopyDisp(void *dest, GXBool clear) {
 
     if (!s_dl_active) {
         fzgx_gx_end_frame();
+        fzgx_gx_begin_frame(640u, 480u, 4.0f / 3.0f);
     }
 }
 

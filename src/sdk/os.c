@@ -68,6 +68,24 @@ void OSSetArenaHi(void *newHi) {
     s_arena_hi = newHi;
 }
 
+void *OSAllocFromArenaLo(u32 size, u32 align) {
+    uintptr_t lo = (uintptr_t)s_arena_lo;
+    uintptr_t mask = (align > 1u) ? (uintptr_t)(align - 1u) : 0u;
+    uintptr_t ptr = (lo + mask) & ~mask;
+    uintptr_t next = (ptr + (uintptr_t)size + mask) & ~mask;
+    s_arena_lo = (void *)next;
+    return (void *)ptr;
+}
+
+void *OSAllocFromArenaHi(u32 size, u32 align) {
+    uintptr_t hi = (uintptr_t)s_arena_hi;
+    uintptr_t mask = (align > 1u) ? (uintptr_t)(align - 1u) : 0u;
+    uintptr_t top = hi & ~mask;
+    uintptr_t ptr = (top - (uintptr_t)size) & ~mask;
+    s_arena_hi = (void *)ptr;
+    return (void *)ptr;
+}
+
 BOOL OSDisableInterrupts(void) {
     return fzgx_sdk_set_interrupts_enabled(FALSE);
 }

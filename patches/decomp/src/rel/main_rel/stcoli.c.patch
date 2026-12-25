@@ -22,3 +22,12 @@
  
      stcoli_data = uncompData;
      if (stcoli_data->segments != NULL) {
+@@ -490,7 +498,7 @@
+ 
+         alloc_free_to_heap(__OSCurrHeap, stcoli_cell_states, "stcoli.c", 0x2c9);
+         stcoli_cell_states = NULL;
+-        alloc_free_to_heap(__OSCurrHeap, stcoli_data, "stcoli.c", 0x2cb);
++        fzgx_course_reset();
+         stcoli_data = NULL;
+     }
+ }

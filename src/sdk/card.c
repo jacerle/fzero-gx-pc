@@ -958,3 +958,63 @@ s32 CARDRenameAsync(s32 chan, const char *old, const char *new, CARDCallback cal
 s32 CARDRename(s32 chan, const char *oldName, const char *newName) {
     return card_rename(chan, oldName, newName, FALSE, NULL);
 }
+
+static const DVDDiskID *s_card_disk_ids[CARD_NUM_CHANS];
+
+const DVDDiskID *CARDGetDiskID(s32 chan) {
+    if (chan < 0 || chan >= CARD_NUM_CHANS) {
+        return NULL;
+    }
+    if (s_card_disk_ids[chan] != NULL) {
+        return s_card_disk_ids[chan];
+    }
+    return DVDGetCurrentDiskID();
+}
+
+s32 CARDSetDiskID(s32 chan, const DVDDiskID *diskID) {
+    if (chan < 0 || chan >= CARD_NUM_CHANS) {
+        return CARD_RESULT_FATAL_ERROR;
+    }
+    s_card_disk_ids[chan] = diskID;
+    return CARD_RESULT_READY;
+}
+
+s32 CARDGetXferredBytes(s32 chan) {
+    if (chan < 0 || chan >= CARD_NUM_CHANS) {
+        return 0;
+    }
+    return 0;
+}
+
+s32 CARDSetAttributesAsync(s32 chan, s32 fileNo, u8 attr, CARDCallback callback) {
+    CardControl *card;
+    CardEntry *ent;
+    u8 updated[FZGX_CARD_DENTRY_SIZE];
+    s32 result;
+    if (fileNo < 0 || fileNo >= CARD_MAX_FILE) {
+        return CARD_RESULT_FATAL_ERROR;
+    }
+    result = card_get_control_block(chan, &card);
+    if (result < 0) {
+        return result;
+    }
+    ent = &card->dir[fileNo];
+    result = card_access(ent);
+    if (result < 0) {
+        return card_put_control_block(card, result);
+    }
+    memcpy(updated, ent->dentry, sizeof(updated));
+    updated[DENTRY_PERMISSION] = attr;
+    result = card_update_dentry(chan, ent, updated);
+    return card_end(card, chan, result, TRUE, callback);
+}
+
+static u16 s_card_font_encode = 0u; /* CARD_ENCODE_ANSI */
+
+u16 __CARDGetFontEncode(void) {
+    return s_card_font_encode;
+}
+
+void __CARDSetFontEncode(u16 encode) {
+    s_card_font_encode = encode;
+}

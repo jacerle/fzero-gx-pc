@@ -83,6 +83,7 @@ const FzgxRelEntry *fzgx_rel_find(const char *path) {
     base = basename_of(path);
     for (i = 0u; i < s_entry_count; i++) {
         if (ascii_eq_ci(s_entries[i].name, path) || ascii_eq_ci(s_entries[i].name, base)) {
+            OSReport("[rel] Loaded static module: %s\n", s_entries[i].name);
             return &s_entries[i];
         }
     }

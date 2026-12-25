@@ -265,6 +265,7 @@ private:
     GpuTexture checker_fallback_;
     std::vector<GpuTexture> scene_textures_;
     std::unordered_map<uint32_t, GpuTexture> efb_textures_;
+    std::unordered_map<int32_t, GpuTexture> live_textures_;
     std::unordered_map<uint64_t, VkDescriptorSet> live_mat_cache_;
 
     std::vector<GpuModel> scene_models_;

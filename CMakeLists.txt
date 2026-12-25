@@ -367,6 +367,7 @@ add_library(fzgx_sdk STATIC
     src/sdk/card.c
     src/sdk/ppc_state.c
     src/sdk/gx_host.c
+    src/sdk/audio_stubs.c
 )
 target_link_libraries(fzgx_sdk PUBLIC fzgx_decomp_env fzgx_core)
 fzgx_apply_warnings(fzgx_sdk)
@@ -455,18 +456,29 @@ if(NOT MSVC)
         movie
         movie_module
     )
-    set(FZGX_ALL_REL_TARGETS fzgx_main_rel)
+    set(FZGX_ALL_REL_TARGETS "")
     foreach(rel_mod IN LISTS FZGX_GAMEPLAY_REL_MODULES)
         fzgx_add_decomp_module("fzgx_rel_${rel_mod}" "${rel_mod}" "${rel_mod}")
+        target_link_libraries("fzgx_rel_${rel_mod}" PUBLIC fzgx_main_rel)
         list(APPEND FZGX_ALL_REL_TARGETS "fzgx_rel_${rel_mod}")
     endforeach()
+    # Both winning.c and interview.c define local non-static mot_light_calc/mot_light_disp.
+    target_compile_definitions(fzgx_rel_winning PRIVATE
+        mot_light_calc=fzgx_rel_winning_mot_light_calc
+        mot_light_disp=fzgx_rel_winning_mot_light_disp
+    )
+    list(APPEND FZGX_ALL_REL_TARGETS fzgx_main_rel)
 endif()
 
 # Native boot path (main.dol game_main.c equivalent): SDK init in retail order, then main_rel.
 add_library(fzgx_boot STATIC
     src/boot/boot.c
+    src/boot/game_main_port.c
 )
 target_link_libraries(fzgx_boot PUBLIC fzgx_decomp)
+if(NOT MSVC)
+    target_link_libraries(fzgx_boot PUBLIC ${FZGX_ALL_REL_TARGETS} m)
+endif()
 fzgx_apply_warnings(fzgx_boot)
 
 # Main executable

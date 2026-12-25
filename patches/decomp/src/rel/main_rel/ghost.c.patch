@@ -19,3 +19,12 @@
      ghost_car_numbers[idx] = ghost_records[idx]->header.car;
  
      if (ghost_frame_times[idx] != NULL) {
+@@ -3740,7 +3743,7 @@
+ }
+ 
+ u32 ghost_get_staff_time(u32 cup, u32 index) {
+-    if (cup >= 6) {
++    if (cup == 0 || cup >= 6) {
+         return 0;
+     }
+     if (index >= 6) {

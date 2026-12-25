@@ -5,8 +5,9 @@
 - **Phase 1** complete (`133f218` — native `ar.c`, `os_thread.c`, `ai_dsp_exi_si.c`, `rel_registry.c`, OS low-memory globals, unit tests).
 - **Phase 2** complete (`3768814` — `main.dol`, `main_rel` 106 TUs, and all 13 gameplay `.rel` modules compiled statically with 7 downstream overlay patches).
 - **Phase 3** complete (`9ced598` — `src/sdk/gx_host.c` + extended `GxStateProcessor` BP/CP/XF FIFO decoding, 0 missing `GX*` symbols).
-- **Phase 4** complete (`src/decomp_port/converters/` — `.arc`, `.tpl`, `.gma`, `COLI_COURSE`, `.skl`/`.mta`/`.mal`, `.fmi`/`livecam`/`interview`/`.ltt`/`PACK`, and Dolphin-compatible `SaveData`/`GameProgress`/`MachineRecord`/`Ghost` converters + downstream overlay hooks + unit tests).
-- **Next:** Phase 5 (Boot Bring-Up).
+- **Phase 4** complete (`d868493` — `src/decomp_port/converters/` — `.arc`, `.tpl`, `.gma`, `COLI_COURSE`, `.skl`/`.mta`/`.mal`, `.fmi`/`livecam`/`interview`/`.ltt`/`PACK`, and Dolphin-compatible `SaveData`/`GameProgress`/`MachineRecord`/`Ghost` converters + downstream overlay hooks + unit tests).
+- **Phase 5** complete (Boot Bring-Up — all 19 archives linked into `fzero-gx-pc`, native `game_main_port.c` + static `.rel` registration, live GX frame/texture Vulkan presentation, and verified `GFZE01` boot through Boot Picture → Logos → GCI save creation/load → Title Screen (`fze.title.rel`) → Main Menu/Cup/Machine Select (`fze.sel.rel`) → Mute City race (`main_rel`)).
+- **Next:** Phase 6 (Audio, FMV & PC Enhancements).
 
 **Decomp tree:** `/home/erlend/Projects/fzero-gx-decomp` (`main` at `71235fb2a`, R1–R7 host-C11 ready; `fzero-gx-pc` `CMakeLists.txt` accepts `-DFZGX_DECOMP_DIR=/home/erlend/Projects/fzero-gx-decomp`).
 
