@@ -1533,12 +1533,23 @@ void GxStateProcessor::register_texture(int32_t tex_id,
                                         const void* data,
                                         uint32_t width,
                                         uint32_t height,
-                                        uint32_t gx_fmt) {
+                                        uint32_t gx_fmt,
+                                        bool force_invalidate) {
     if (tex_id <= 0 || !data || width == 0 || height == 0) {
         return;
     }
     std::lock_guard lock(mu_);
-    live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt};
+    auto it = live_textures_.find(tex_id);
+    const bool meta_same = (it != live_textures_.end() &&
+                            it->second.data == data &&
+                            it->second.width == width &&
+                            it->second.height == height &&
+                            it->second.gx_fmt == gx_fmt);
+    if (meta_same && !force_invalidate) {
+        return;
+    }
+    const uint64_t gen = ++live_texture_gen_;
+    live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt, gen};
 }
 
 bool GxStateProcessor::lookup_texture(int32_t tex_id, LiveTextureDesc& out) const {

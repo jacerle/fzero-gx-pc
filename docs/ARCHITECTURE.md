@@ -7,7 +7,7 @@
 | **Repo Layout** | Downstream repo referencing `jacerle/fzero-gx-decomp` submodule | Keeps decomp matching commits cleanly separated from PC Vulkan/SDL3 runtime |
 | **Target ABI** | 64-bit native (`x86_64`) + `mwcc_shim.h` | Enforces 32-bit `u32`/`s32` widths while bridging MWCC intrinsics & endianness |
 | **Graphics** | Direct Vulkan 1.3 (`volk` + dynamic rendering) | Native `VkImage`/`VkCommandBuffer` control for GX translation, `librashader`, and ImGui |
-| **Post-FX** | Internal resolution scaling + `librashader` + built-in CRT fallback | 480p CRT feed option for crisp scanlines; FSR 1.0 deferred cleanly to Milestone 2+ |
+| **Post-FX** | Internal resolution scaling + built-in high-res PC/VGA CRT shader + AMD FSR 1.0 + `librashader` | Built-in CRT runs at full internal resolution with decoupled scanlines, linear-light halation, and aperture-grille mask; optional 480p feed applies only to `librashader` classic TV presets |
 | **Widescreen** | Arbitrary Hor+ (`Auto`, `4:3`, `16:9`, `16:10`, `21:9`) | Widens 3D frustum culling & camera FOV; pillarboxes 2D/FMV; configurable race HUD |
 | **Framerate** | Fixed 60 Hz physics + render interpolation | Preserves retail physics, drift mechanics, and ghost replay determinism |
 | **Disc & Assets** | Startup ISO/GCM/RVZ extraction to `$XDG_DATA_HOME/fzero-gx-pc/assets/` + optional F-Zero AX HD texture overlay + mod overrides (direct ISO/RVZ mount also supported) | Flatpak-friendly one-time portal extraction; `mod > arcade_hd > base` layer priority |

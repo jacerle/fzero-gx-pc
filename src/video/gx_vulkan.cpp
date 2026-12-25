@@ -911,6 +911,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
 
     VkDescriptorPoolSize lmat_ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxLiveMaterialDescriptors * 4};
     VkDescriptorPoolCreateInfo lmat_dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    lmat_dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     lmat_dp.maxSets = kMaxLiveMaterialDescriptors;
     lmat_dp.poolSizeCount = 1;
     lmat_dp.pPoolSizes = &lmat_ps;
@@ -972,9 +973,18 @@ void GxVulkanBackend::destroy_scene_resources() {
     }
     efb_textures_.clear();
     for (auto& [id, t] : live_textures_) {
-        destroy_texture(t);
+        destroy_texture(t.gpu);
     }
     live_textures_.clear();
+    for (auto& bucket : retired_live_textures_) {
+        for (auto& t : bucket) {
+            destroy_texture(t);
+        }
+        bucket.clear();
+    }
+    for (auto& bucket : retired_live_desc_sets_) {
+        bucket.clear();
+    }
     live_mat_cache_.clear();
 
     if (mat_desc_pool_ != VK_NULL_HANDLE) {
@@ -1474,6 +1484,18 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
     last_efb_copies_ = frame.efb_copy_count;
     last_max_tev_stages_ = frame.max_tev_stages;
 
+    // Drain retired live textures and descriptor sets now that slot `fi` has completed on the GPU.
+    for (auto& t : retired_live_textures_[fi]) {
+        destroy_texture(t);
+    }
+    retired_live_textures_[fi].clear();
+    if (!retired_live_desc_sets_[fi].empty() && live_mat_desc_pool_ != VK_NULL_HANDLE) {
+        vkFreeDescriptorSets(device_, live_mat_desc_pool_,
+                             static_cast<uint32_t>(retired_live_desc_sets_[fi].size()),
+                             retired_live_desc_sets_[fi].data());
+        retired_live_desc_sets_[fi].clear();
+    }
+
     // Upload dynamic vertices and indices for this frame
     if (!frame.vertices.empty() && !frame.indices.empty()) {
         const VkDeviceSize vb_bytes = std::min(kDynVboBytes, static_cast<VkDeviceSize>(frame.vertices.size() * sizeof(GxVertex)));
@@ -1635,14 +1657,30 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         }
 
         // Resolve texture bindings for this draw
-        const uint64_t mat_key =
-            (static_cast<uint64_t>(static_cast<uint32_t>(d.tex_ids[0])) & 0xFFFFFFFFull) |
-            (static_cast<uint64_t>(static_cast<uint32_t>(d.tex_ids[1])) << 32);
+        uint64_t mat_key = 14695981039346656037ull;
+        std::array<uint64_t, 4> cur_gens{};
+        for (uint32_t t = 0; t < 4; ++t) {
+            const int32_t id = d.tex_ids[t];
+            mat_key ^= static_cast<uint32_t>(id);
+            mat_key *= 1099511628211ull;
+            if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+                GxStateProcessor::LiveTextureDesc desc{};
+                if (global_gx_state().lookup_texture(id, desc)) {
+                    cur_gens[t] = desc.generation;
+                }
+            }
+        }
         VkDescriptorSet mat_set = VK_NULL_HANDLE;
         auto mit = live_mat_cache_.find(mat_key);
-        if (mit != live_mat_cache_.end()) {
-            mat_set = mit->second;
+        if (mit != live_mat_cache_.end() && mit->second.tex_gens == cur_gens) {
+            mat_set = mit->second.set;
         } else {
+            if (mit != live_mat_cache_.end()) {
+                if (mit->second.set != VK_NULL_HANDLE) {
+                    retired_live_desc_sets_[fi].push_back(mit->second.set);
+                }
+                live_mat_cache_.erase(mit);
+            }
             VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             dsai.descriptorPool = live_mat_desc_pool_;
             dsai.descriptorSetCount = 1;
@@ -1659,26 +1697,32 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                         return scene_textures_[static_cast<size_t>(id)].view;
                     }
                     if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
-                        auto lit = live_textures_.find(id);
-                        if (lit != live_textures_.end()) {
-                            return lit->second.valid ? lit->second.view : white_fallback_.view;
-                        }
                         GxStateProcessor::LiveTextureDesc desc{};
-                        if (global_gx_state().lookup_texture(id, desc) && desc.data &&
-                            desc.width > 0 && desc.width <= 1024 && desc.height > 0 && desc.height <= 1024) {
-                            const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
-                            const size_t src_bytes = gx_texture_mip0_bytes(desc.width, desc.height, fmt);
-                            std::vector<uint8_t> rgba;
-                            GpuTexture gpu_tex{};
-                            if (src_bytes > 0 &&
-                                decode_gx_texture(
-                                    std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
-                                    desc.width, desc.height, fmt, rgba, nullptr) &&
-                                upload_rgba_texture(desc.width, desc.height, rgba.data(), gpu_tex)) {
-                                live_textures_[id] = gpu_tex;
-                                return gpu_tex.view;
+                        if (global_gx_state().lookup_texture(id, desc)) {
+                            auto lit = live_textures_.find(id);
+                            if (lit != live_textures_.end() && lit->second.generation == desc.generation) {
+                                return lit->second.gpu.valid ? lit->second.gpu.view : white_fallback_.view;
                             }
-                            live_textures_[id] = GpuTexture{};
+                            if (lit != live_textures_.end() && lit->second.gpu.valid) {
+                                retired_live_textures_[fi].push_back(lit->second.gpu);
+                                lit->second.gpu = GpuTexture{};
+                            }
+                            if (desc.data && desc.width > 0 && desc.width <= 1024 &&
+                                desc.height > 0 && desc.height <= 1024) {
+                                const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
+                                const size_t src_bytes = gx_texture_mip0_bytes(desc.width, desc.height, fmt);
+                                std::vector<uint8_t> rgba;
+                                GpuTexture gpu_tex{};
+                                if (src_bytes > 0 &&
+                                    decode_gx_texture(
+                                        std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
+                                        desc.width, desc.height, fmt, rgba, nullptr) &&
+                                    upload_rgba_texture(desc.width, desc.height, rgba.data(), gpu_tex)) {
+                                    live_textures_[id] = CachedLiveTexture{gpu_tex, desc.generation};
+                                    return gpu_tex.view;
+                                }
+                            }
+                            live_textures_[id] = CachedLiveTexture{GpuTexture{}, desc.generation};
                         }
                     }
                     return white_fallback_.view;
@@ -1697,7 +1741,7 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                 w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = imgs;
                 vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
-                live_mat_cache_[mat_key] = mat_set;
+                live_mat_cache_[mat_key] = CachedLiveMaterial{mat_set, cur_gens};
             }
         }
 

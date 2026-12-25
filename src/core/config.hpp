@@ -34,11 +34,14 @@ enum class ShaderBackendMode {
 };
 
 struct BuiltinCrtSettings {
-    float scanline_strength{0.35f};
-    float mask_strength{0.20f};
-    float curvature{0.08f};
-    float vignette{0.15f};
-    float brightness{1.12f};
+    float scanline_strength{0.22f};
+    float mask_strength{0.22f};
+    float curvature{0.04f};
+    float vignette{0.12f};
+    float brightness{1.08f};
+    float halation{0.25f};
+    float convergence{0.25f};
+    int scanline_lines{0}; // 0 = Auto (VGA high-res), else 240..1080
 };
 
 struct ControllerPortConfig {

@@ -635,8 +635,8 @@ void GXInitTexObj(GXTexObj *obj, void *image_ptr, u16 width, u16 height, GXTexFm
 
     handle_id = tex_handle_intern(image_ptr);
     SET_REG_FIELD(t->image3, 21, 0, handle_id);
-    if (handle_id > 0u && image_ptr != NULL && width > 0u && height > 0u) {
-        fzgx_gx_register_texture((int32_t)handle_id, image_ptr, width, height, (u32)format & 0xFu);
+    if (handle_id > 0u && s_tex_ptrs[handle_id] != NULL && width > 0u && height > 0u) {
+        fzgx_gx_register_texture((int32_t)handle_id, s_tex_ptrs[handle_id], width, height, (u32)format & 0xFu);
     }
 
     switch ((u32)format & 0xFu) {
@@ -726,11 +726,11 @@ void GXInitTexObjData(GXTexObj *obj, void *image_ptr) {
     HostGXTexObjInt *t = (HostGXTexObjInt *)obj;
     u32 handle_id = tex_handle_intern(image_ptr);
     SET_REG_FIELD(t->image3, 21, 0, handle_id);
-    if (handle_id > 0u && image_ptr != NULL) {
+    if (handle_id > 0u && s_tex_ptrs[handle_id] != NULL) {
         u32 w = (t->image0 & 0x3FFu) + 1u;
         u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
         u32 fmt = (t->image0 >> 20) & 0xFu;
-        fzgx_gx_register_texture((int32_t)handle_id, image_ptr, w, h, fmt);
+        fzgx_gx_register_texture((int32_t)handle_id, s_tex_ptrs[handle_id], w, h, fmt);
     }
 }
 
@@ -902,7 +902,7 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id) {
                 u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
                 u32 fmt = (t->image0 >> 20) & 0xFu;
                 tex_id = (int32_t)handle_id;
-                fzgx_gx_register_texture(tex_id, s_tex_ptrs[handle_id], w, h, fmt);
+                fzgx_gx_register_texture_fast(tex_id, s_tex_ptrs[handle_id], w, h, fmt);
             }
         }
         fzgx_gx_bind_texture(map, tex_id);

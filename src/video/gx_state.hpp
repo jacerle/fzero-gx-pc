@@ -292,8 +292,14 @@ public:
         uint32_t width{0};
         uint32_t height{0};
         uint32_t gx_fmt{0};
+        uint64_t generation{0};
     };
-    void register_texture(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt);
+    void register_texture(int32_t tex_id,
+                          const void* data,
+                          uint32_t width,
+                          uint32_t height,
+                          uint32_t gx_fmt,
+                          bool force_invalidate = true);
     bool lookup_texture(int32_t tex_id, LiveTextureDesc& out) const;
 
     // Immediate primitive submission (GXBegin / GXPosition / GXEnd style)
@@ -427,6 +433,7 @@ private:
     bool has_prev_completed_{false};
     float interp_alpha_{1.0f};
     std::unordered_map<int32_t, LiveTextureDesc> live_textures_;
+    uint64_t live_texture_gen_{0};
 };
 
 GxStateProcessor& global_gx_state();

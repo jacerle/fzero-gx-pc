@@ -266,8 +266,18 @@ private:
     GpuTexture checker_fallback_;
     std::vector<GpuTexture> scene_textures_;
     std::unordered_map<uint32_t, GpuTexture> efb_textures_;
-    std::unordered_map<int32_t, GpuTexture> live_textures_;
-    std::unordered_map<uint64_t, VkDescriptorSet> live_mat_cache_;
+    struct CachedLiveTexture {
+        GpuTexture gpu{};
+        uint64_t generation{0};
+    };
+    struct CachedLiveMaterial {
+        VkDescriptorSet set{VK_NULL_HANDLE};
+        std::array<uint64_t, 4> tex_gens{};
+    };
+    std::unordered_map<int32_t, CachedLiveTexture> live_textures_;
+    std::unordered_map<uint64_t, CachedLiveMaterial> live_mat_cache_;
+    std::array<std::vector<GpuTexture>, kFramesInFlight> retired_live_textures_{};
+    std::array<std::vector<VkDescriptorSet>, kFramesInFlight> retired_live_desc_sets_{};
 
     std::vector<GpuModel> scene_models_;
     std::vector<GxViewerModelSummary> model_summaries_;

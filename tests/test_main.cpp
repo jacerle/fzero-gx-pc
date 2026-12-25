@@ -527,6 +527,9 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     cfg.vsync = fzgx::VsyncMode::Mailbox;
     cfg.shader_backend = fzgx::ShaderBackendMode::Librashader;
     cfg.librashader_params["CRT_GAMMA"] = 2.4f;
+    cfg.builtin_crt.halation = 0.35f;
+    cfg.builtin_crt.convergence = 0.40f;
+    cfg.builtin_crt.scanline_lines = 480;
     cfg.fsr_enabled = true;
     cfg.fsr_sharpness = 0.88f;
     cfg.controllers[0].trigger_digital_threshold = 0.78f;
@@ -543,6 +546,9 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     assert(loaded.vsync == fzgx::VsyncMode::Mailbox);
     assert(loaded.shader_backend == fzgx::ShaderBackendMode::Librashader);
     assert(std::fabs(loaded.librashader_params.at("CRT_GAMMA") - 2.4f) < 1e-4f);
+    assert(std::fabs(loaded.builtin_crt.halation - 0.35f) < 1e-4f);
+    assert(std::fabs(loaded.builtin_crt.convergence - 0.40f) < 1e-4f);
+    assert(loaded.builtin_crt.scanline_lines == 480);
     assert(loaded.fsr_enabled == true);
     assert(std::fabs(loaded.fsr_sharpness - 0.88f) < 1e-4f);
     assert(std::fabs(loaded.controllers[0].trigger_digital_threshold - 0.78f) < 1e-4f);
@@ -1009,6 +1015,15 @@ void test_gx_tev_evaluator_and_fifo() {
 void test_gx_host_and_state_decoding() {
     // 1. Run C-side gx_host.c unit tests (init, FIFO, overscan, 64-bit TexObj, DL capture, sync/peek, copy)
     fzgx_test_gx_host();
+    {
+        // Verify GXInitTexObj round-tripping (void*)(uintptr_t)GXGetTexObjData(&tex) registered the
+        // resolved host pointer (s_tex_ptrs[handle_id]), not the synthetic (handle_id << 5) integer.
+        fzgx::GxStateProcessor::LiveTextureDesc d{};
+        assert(fzgx::global_gx_state().lookup_texture(1, d));
+        assert(d.data != nullptr);
+        assert(reinterpret_cast<uintptr_t>(d.data) > 0x10000u);
+        assert(d.gx_fmt == static_cast<uint32_t>(fzgx::GxTexFmt::RGBA8));
+    }
     {
         const auto& frame = fzgx::global_gx_state().completed_frame();
         assert(frame.efb_copy_count == 1);
@@ -1506,6 +1521,43 @@ void test_asset_extraction_and_extracted_mount(const std::filesystem::path& tmp)
     assert(std::string(bytes.begin(), bytes.end()) == "GX_TEX_LOW");
 }
 
+void test_gx_live_texture_rebind_invalidation() {
+    fzgx::GxStateProcessor gx;
+    std::vector<uint8_t> buf(64 * 64 * 2, 0x80u);
+
+    // Register initial texture (e.g. opaque boot logo) at handle 7
+    gx.register_texture(7, buf.data(), 32, 16, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), true);
+    fzgx::GxStateProcessor::LiveTextureDesc d0{};
+    assert(gx.lookup_texture(7, d0));
+    assert(d0.width == 32 && d0.height == 16 && d0.generation > 0);
+
+    // Fast path (GXLoadTexObjPreLoaded) with unchanged metadata does not bump generation
+    gx.register_texture(7, buf.data(), 32, 16, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), false);
+    fzgx::GxStateProcessor::LiveTextureDesc d1{};
+    assert(gx.lookup_texture(7, d1));
+    assert(d1.generation == d0.generation);
+
+    // Reusing the same heap buffer/handle for a different-sized texture bumps generation
+    gx.register_texture(7, buf.data(), 16, 8, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), true);
+    fzgx::GxStateProcessor::LiveTextureDesc d2{};
+    assert(gx.lookup_texture(7, d2));
+    assert(d2.width == 16 && d2.height == 8);
+    assert(d2.generation > d1.generation);
+
+    // Explicit re-init (GXInitTexObj) on the same handle/dims bumps generation without dereferencing pixels
+    gx.register_texture(7, buf.data(), 16, 8, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), true);
+    fzgx::GxStateProcessor::LiveTextureDesc d3{};
+    assert(gx.lookup_texture(7, d3));
+    assert(d3.generation > d2.generation);
+
+    // Subsequent fast-path bind (GXLoadTexObjPreLoaded) keeps generation stable
+    gx.register_texture(7, buf.data(), 16, 8, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), false);
+    fzgx::GxStateProcessor::LiveTextureDesc d4{};
+    assert(gx.lookup_texture(7, d4));
+    assert(d4.generation == d3.generation);
+
+}
+
 } // namespace
 
 int main() {
@@ -1532,6 +1584,7 @@ int main() {
     test_gx_hor_plus_projection();
     test_gx_tev_evaluator_and_fifo();
     test_gx_host_and_state_decoding();
+    test_gx_live_texture_rebind_invalidation();
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);

@@ -319,7 +319,10 @@ void fzgx_gx_bind_texture(uint32_t tex_map, int32_t tex_id) {
     gx.bind_texture(tex_map, tex_id);
 }
 void fzgx_gx_register_texture(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt) {
-    fzgx::global_gx_state().register_texture(tex_id, data, width, height, gx_fmt);
+    fzgx::global_gx_state().register_texture(tex_id, data, width, height, gx_fmt, true);
+}
+void fzgx_gx_register_texture_fast(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt) {
+    fzgx::global_gx_state().register_texture(tex_id, data, width, height, gx_fmt, false);
 }
 void fzgx_gx_set_projection(const float row_major_4x4[16], bool is_ortho) {
     if (row_major_4x4) {

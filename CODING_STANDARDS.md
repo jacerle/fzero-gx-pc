@@ -10,6 +10,8 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Route asynchronous completions (DMA, DVD, CARD, ARQ) through `fzgx_sdk_defer()` and pump them at wait/poll points via `fzgx_sdk_pump()` so critical sections under `OSDisableInterrupts()` match retail behavior.
 - Provide a reset helper (e.g. `fzgx_ar_reset()`, `fzgx_rel_reset()`) for stateful SDK subsystems so unit tests and repeated boots start clean.
 - Match GameCube GX hardware semantics rather than OpenGL defaults (CW front-face winding under Y-flipped Vulkan projection, `GX_TF_I4`/`GX_TF_I8` alpha=`I` including EFB copies, full `cmode0`/`cmode1` blend factors and `GXSetDstAlpha`, `GXSetCopyClear` propagation on `GXCopyTex`, per-draw viewport/scissor scaled by `GXSetDispCopySrc` EFB size, retail `GXInit.c` register defaults such as `tevKsel` swap tables, `GENMODE` (`0x00`) as sole authority for TEV stage count, flushing queued FIFO commands before sideband texture/state binds, and routing display lists through `GXCallDisplayList` instead of 32-bit `0x40` FIFO packets).
+- Never dereference `image_ptr` inside `GXInitTexObj*` (buffers may be uninitialized, EFB targets, or populated later), and always pass the resolved host pointer (`s_tex_ptrs[handle_id]`, never a synthetic `GXGetTexObjData` handle) to `fzgx_gx_register_texture`.
+- Key live Vulkan texture and descriptor-set caches by per-handle generation and defer-retire replaced GPU resources per `kFramesInFlight` slot so heap-reused TPL addresses never display stale textures or trigger in-flight Vulkan hazards.
 
 ## Testing
 - Add unit tests in `tests/` for every new SDK subsystem, GX decoder path, asset extractor/mount behavior, or asset converter.

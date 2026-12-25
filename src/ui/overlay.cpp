@@ -1385,18 +1385,17 @@ void OverlayUI::tab_video_aspect() {
 }
 
 void OverlayUI::tab_shaders() {
+    const auto& d = renderer_.diagnostics();
+    ImGui::Text("Pipeline: Internal %ux%u -> Output %ux%u",
+                d.internal_width, d.internal_height, d.swapchain_width, d.swapchain_height);
+
     int mode = static_cast<int>(config_.shader_backend);
-    const char* modes[] = {"None (Sharp)", "Built-in CRT Shader", "librashader (.slangp)"};
+    const char* modes[] = {"None (Sharp)", "Built-in VGA CRT Shader", "librashader (.slangp)"};
     if (ImGui::Combo("Post-Processing Mode", &mode, modes, 3)) {
         config_.shader_backend = static_cast<ShaderBackendMode>(mode);
         config_dirty_ = true;
         renderer_.apply_video_config(config_);
         renderer_.reload_librashader(config_);
-    }
-
-    if (ImGui::Checkbox("Feed 480p Resolution to CRT Shader", &config_.librashader_feed_480p)) {
-        config_dirty_ = true;
-        renderer_.apply_video_config(config_);
     }
 
     if (ImGui::Checkbox("AMD FSR 1.0 Upscaling (EASU + RCAS)", &config_.fsr_enabled)) {
@@ -1409,17 +1408,34 @@ void OverlayUI::tab_shaders() {
     }
 
     if (config_.shader_backend == ShaderBackendMode::BuiltinCrt) {
-        ImGui::SeparatorText("Built-in CRT Parameters");
+        ImGui::SeparatorText("Built-in High-Res PC/VGA CRT Parameters");
         auto& c = config_.builtin_crt;
+        const char* line_label = (c.scanline_lines == 0) ? "Auto (VGA High-Res)" : "%d lines";
+        if (ImGui::SliderInt("Scanline Density", &c.scanline_lines, 0, 1080, line_label)) {
+            if (c.scanline_lines > 0 && c.scanline_lines < 240) {
+                c.scanline_lines = 240;
+            }
+            config_dirty_ = true;
+        }
         if (ImGui::SliderFloat("Scanline Strength", &c.scanline_strength, 0.0f, 1.0f)) config_dirty_ = true;
-        if (ImGui::SliderFloat("Phosphor Mask Strength", &c.mask_strength, 0.0f, 1.0f)) config_dirty_ = true;
-        if (ImGui::SliderFloat("Screen Curvature", &c.curvature, 0.0f, 0.30f)) config_dirty_ = true;
+        if (ImGui::SliderFloat("Aperture Grille Mask", &c.mask_strength, 0.0f, 1.0f)) config_dirty_ = true;
+        if (ImGui::SliderFloat("Phosphor Halation (Glow)", &c.halation, 0.0f, 1.0f)) config_dirty_ = true;
+        if (ImGui::SliderFloat("RGB Convergence", &c.convergence, 0.0f, 1.0f)) config_dirty_ = true;
+        if (ImGui::SliderFloat("Screen Curvature", &c.curvature, 0.0f, 0.25f)) config_dirty_ = true;
         if (ImGui::SliderFloat("Vignette", &c.vignette, 0.0f, 1.0f)) config_dirty_ = true;
-        if (ImGui::SliderFloat("Brightness Boost", &c.brightness, 0.8f, 1.6f)) config_dirty_ = true;
+        if (ImGui::SliderFloat("Brightness", &c.brightness, 0.8f, 1.6f)) config_dirty_ = true;
+        if (ImGui::Button("Reset to VGA Monitor Defaults")) {
+            c = BuiltinCrtSettings{};
+            config_dirty_ = true;
+        }
     }
 
     if (config_.shader_backend == ShaderBackendMode::Librashader) {
         ImGui::SeparatorText("librashader Runtime");
+        if (ImGui::Checkbox("Feed 480p Resolution to librashader (Classic TV Presets)", &config_.librashader_feed_480p)) {
+            config_dirty_ = true;
+            renderer_.apply_video_config(config_);
+        }
         const auto& lib = renderer_.librashader();
         ImGui::TextWrapped("Status: %s", lib.status_message().c_str());
 

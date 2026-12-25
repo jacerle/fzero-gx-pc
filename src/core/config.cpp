@@ -103,6 +103,12 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
                 std::clamp(c.value("vignette", out_config.builtin_crt.vignette), 0.0f, 1.0f);
             out_config.builtin_crt.brightness =
                 std::clamp(c.value("brightness", out_config.builtin_crt.brightness), 0.5f, 2.0f);
+            out_config.builtin_crt.halation =
+                std::clamp(c.value("halation", out_config.builtin_crt.halation), 0.0f, 1.0f);
+            out_config.builtin_crt.convergence =
+                std::clamp(c.value("convergence", out_config.builtin_crt.convergence), 0.0f, 1.0f);
+            out_config.builtin_crt.scanline_lines =
+                std::clamp(c.value("scanline_lines", out_config.builtin_crt.scanline_lines), 0, 1080);
         }
 
         if (j.contains("fsr_enabled")) {
@@ -209,6 +215,9 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
                 {"curvature", config.builtin_crt.curvature},
                 {"vignette", config.builtin_crt.vignette},
                 {"brightness", config.builtin_crt.brightness},
+                {"halation", config.builtin_crt.halation},
+                {"convergence", config.builtin_crt.convergence},
+                {"scanline_lines", config.builtin_crt.scanline_lines},
             }},
             {"fsr_enabled", config.fsr_enabled},
             {"fsr_sharpness", config.fsr_sharpness},

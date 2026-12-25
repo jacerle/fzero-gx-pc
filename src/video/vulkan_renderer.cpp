@@ -38,11 +38,16 @@ struct PresentPushConstants {
     float curvature;
     float vignette;
     float brightness;
+    float halation;
+    float convergence;
+    float scanline_lines;
     float src_width;
     float src_height;
     float dst_width;
     float dst_height;
 };
+static_assert(sizeof(PresentPushConstants) <= 128,
+              "PresentPushConstants exceeds Vulkan guaranteed 128-byte push-constant limit");
 
 struct FsrPushConstants {
     float src_width;
@@ -482,8 +487,7 @@ void VulkanRenderer::update_offscreen_dimensions(const AppConfig& config) {
         config.aspect_ratio, swapchain_extent_.width, swapchain_extent_.height);
 
     const bool force_480p =
-        (config.shader_backend == ShaderBackendMode::Librashader ||
-         config.shader_backend == ShaderBackendMode::BuiltinCrt) &&
+        (config.shader_backend == ShaderBackendMode::Librashader) &&
         config.librashader_feed_480p;
 
     const uint32_t base_h = force_480p ? 480u : static_cast<uint32_t>(480 * std::clamp(config.internal_resolution_scale, 1, 8));
@@ -1527,8 +1531,11 @@ void VulkanRenderer::render_frame(const AppConfig& config,
         ppc.curvature = config.builtin_crt.curvature;
         ppc.vignette = config.builtin_crt.vignette;
         ppc.brightness = config.builtin_crt.brightness;
-        ppc.src_width = static_cast<float>(offscreen_width_);
-        ppc.src_height = static_cast<float>(offscreen_height_);
+        ppc.halation = config.builtin_crt.halation;
+        ppc.convergence = config.builtin_crt.convergence;
+        ppc.scanline_lines = static_cast<float>(config.builtin_crt.scanline_lines);
+        ppc.src_width = static_cast<float>(post_src_w);
+        ppc.src_height = static_cast<float>(post_src_h);
         ppc.dst_width = pvp.width;
         ppc.dst_height = pvp.height;
         vkCmdPushConstants(cmd, present_pipe_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ppc), &ppc);
