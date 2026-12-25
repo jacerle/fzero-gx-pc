@@ -41,6 +41,7 @@ void fzgx_ai_reset(void);
 /* Resets host GX bridge state and resolves 64-bit texture handles (src/sdk/gx_host.c). */
 void fzgx_gx_host_reset(void);
 void *fzgx_gx_resolve_tex_ptr(u32 handle_addr);
+void fzgx_gx_invalidate_tex_ptr(const void *ptr);
 
 /* Static .rel module registry (src/sdk/rel_registry.c). */
 typedef void (*FzgxRelFn)(void);

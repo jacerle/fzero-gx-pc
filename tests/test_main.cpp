@@ -1103,6 +1103,13 @@ void test_gx_host_and_state_decoding() {
         assert(reinterpret_cast<uintptr_t>(d2.data) != 0xC0000040u);
         assert(d2.width == 128 && d2.height == 128);
         assert(d2.gx_fmt == static_cast<uint32_t>(fzgx::GxTexFmt::CMPR));
+
+        // Verify DCStoreRange on a registered texture pointer bumps its generation for GPU re-upload.
+        const uint64_t gen_before = d2.generation;
+        fzgx_gx_invalidate_texture(2);
+        fzgx::GxStateProcessor::LiveTextureDesc d2_after{};
+        assert(fzgx::global_gx_state().lookup_texture(2, d2_after));
+        assert(d2_after.generation > gen_before);
     }
     {
         const auto& frame = fzgx::global_gx_state().completed_frame();

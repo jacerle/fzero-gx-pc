@@ -237,17 +237,27 @@ static void mix_single_voice(AXVPB *vpb, const u8 *aram, u32 aram_size,
 
         vol += vol_delta;
         if (vol < 0) vol = 0;
-        if (vol > 32768) vol = 32768;
+        if (vol > 65535) vol = 65535;
 
         vl += vl_delta;
         if (vl < 0) vl = 0;
-        if (vl > 32768) vl = 32768;
+        if (vl > 65535) vl = 65535;
 
         vr += vr_delta;
         if (vr < 0) vr = 0;
-        if (vr > 32768) vr = 32768;
+        if (vr > 65535) vr = 65535;
 
         frac += ratio;
+    }
+
+    /* Drain any integer carry left by the final frac += ratio so frame boundaries never drop samples. */
+    while (!stopped && frac >= 0x10000u) {
+        s16 next_s = decode_next_sample(pb, aram, aram_size, &cur_addr, end_addr, loop_addr, &stopped);
+        pb->src.last_samples[0] = pb->src.last_samples[1];
+        pb->src.last_samples[1] = pb->src.last_samples[2];
+        pb->src.last_samples[2] = pb->src.last_samples[3];
+        pb->src.last_samples[3] = (u16)next_s;
+        frac -= 0x10000u;
     }
 
     store_u32_addr(&pb->addr.currentAddressHi, &pb->addr.currentAddressLo, cur_addr);

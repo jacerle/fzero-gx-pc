@@ -237,6 +237,24 @@ static u32 tex_handle_intern(void *ptr) {
     return 1;
 }
 
+void fzgx_gx_invalidate_tex_ptr(const void *ptr) {
+    u32 idx;
+    if (ptr == NULL || s_tex_handle_count == 0u) {
+        return;
+    }
+    idx = tex_ptr_hash((uintptr_t)ptr);
+    while (s_tex_hash[idx] != 0u) {
+        u32 slot = s_tex_hash[idx];
+        if (s_tex_ptrs[slot] == ptr) {
+            if (!s_tex_is_efb[slot]) {
+                fzgx_gx_invalidate_texture((int32_t)slot);
+            }
+            return;
+        }
+        idx = (idx + 1u) & (FZGX_TEX_HASH_SIZE - 1u);
+    }
+}
+
 void *fzgx_gx_resolve_tex_ptr(u32 handle_addr) {
     u32 phys = handle_addr;
     u32 id;

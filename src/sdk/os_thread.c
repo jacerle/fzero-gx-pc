@@ -359,18 +359,18 @@ void DCInvalidateRange(void *addr, u32 nBytes) {
 }
 
 void DCFlushRange(void *addr, u32 nBytes) {
-    (void)addr;
     (void)nBytes;
+    fzgx_gx_invalidate_tex_ptr(addr);
 }
 
 void DCFlushRangeNoSync(void *addr, u32 nBytes) {
-    (void)addr;
     (void)nBytes;
+    fzgx_gx_invalidate_tex_ptr(addr);
 }
 
 void DCStoreRange(void *addr, u32 nBytes) {
-    (void)addr;
     (void)nBytes;
+    fzgx_gx_invalidate_tex_ptr(addr);
 }
 
 void ICInvalidateRange(void *addr, u32 nBytes) {

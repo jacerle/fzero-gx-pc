@@ -19,6 +19,27 @@
      } else {
          sndState->aramBase = ARAlloc(waveRamSize);
          sndState->silenceAddr = sndState->aramBase;
+@@ -107,7 +110,19 @@
+     ARQPostRequest(&snd_init_arq_request, 0, 0, 1, (uintptr_t)buffer, sndState->silenceAddr, 0x100, SndArqFreeCallback);
+     while (sndArqBusy != 0) {}
+     sndArqBusy = 1;
+-    ARQPostRequest(&snd_init_arq_request, 0, 0, 1, (uintptr_t)snd_wave_table_ptr, sndState->silenceAddr + 0x100, 0x20e0, SndArqCallback);
++    {
++        /* fzgx-pc: host-endian snd_wave_table_ptr must be big-endian in ARAM for PCM16 decoding. */
++        u16 *wave_be = (u16 *)malloc(0x20e0);
++        if (wave_be != NULL) {
++            const u16 *src_w = (const u16 *)snd_wave_table_ptr;
++            for (i = 0; i < 0x20e0 / 2; i++) {
++                wave_be[i] = (u16)((src_w[i] >> 8) | (src_w[i] << 8));
++            }
++        }
++        ARQPostRequest(&snd_init_arq_request, 0, 0, 1, (uintptr_t)(wave_be ? (void *)wave_be : (void *)snd_wave_table_ptr),
++                       sndState->silenceAddr + 0x100, 0x20e0, SndArqCallback);
++        free(wave_be);
++    }
+     while (sndArqBusy != 0) {}
+     sndState->waveArea[0] = sndState->silenceAddr + 0x21e0;
+     sndState->builtinWaveAddr = sndState->silenceAddr + 0x100;
 @@ -1140,6 +1143,7 @@
          return -1;
      }

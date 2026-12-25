@@ -48,3 +48,17 @@ fi
 cmake --build --preset linux-debug
 ctest --preset linux-debug --output-on-failure
 "$BUILD_DIR/fzero-gx-pc" --headless-smoke
+
+# When local extracted retail assets exist, run a fast 60-frame headless boot to catch
+# main_rel prolog, sound-bank (SndLoadBank/SndSetFx), and early GX regressions (~1.2s).
+if [[ "${FZGX_SKIP_HEADLESS_BOOT:-0}" != "1" ]]; then
+    BOOT_DATA_HOME=""
+    if [[ -n "${XDG_DATA_HOME:-}" && -d "$XDG_DATA_HOME/fzero-gx-pc/assets/base" ]]; then
+        BOOT_DATA_HOME="$XDG_DATA_HOME"
+    elif [[ -d "$HOME/.var/app/io.github.fzerogx.FZeroGXPC/data/fzero-gx-pc/assets/base" ]]; then
+        BOOT_DATA_HOME="$HOME/.var/app/io.github.fzerogx.FZeroGXPC/data"
+    fi
+    if [[ -n "$BOOT_DATA_HOME" ]]; then
+        XDG_DATA_HOME="$BOOT_DATA_HOME" "$BUILD_DIR/fzero-gx-pc" --headless-boot "" 60 --auto-advance
+    fi
+fi

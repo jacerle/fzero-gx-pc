@@ -1581,6 +1581,17 @@ void GxStateProcessor::register_texture(int32_t tex_id,
     live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt, gen};
 }
 
+void GxStateProcessor::invalidate_texture(int32_t tex_id) {
+    if (tex_id <= 0) {
+        return;
+    }
+    std::lock_guard lock(mu_);
+    auto it = live_textures_.find(tex_id);
+    if (it != live_textures_.end()) {
+        it->second.generation = ++live_texture_gen_;
+    }
+}
+
 bool GxStateProcessor::lookup_texture(int32_t tex_id, LiveTextureDesc& out) const {
     std::lock_guard lock(mu_);
     auto it = live_textures_.find(tex_id);

@@ -4,6 +4,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 
 ## Downstream Overlays
 - Keep each `patches/decomp/<relative-path>.patch` minimal and focused on 64-bit/host-endian portability or documented retail crash guards (`PLATFORM_BOUNDARY.md`).
+- Replace hardcoded 32-bit byte-offset indexing (`((u8 *)ptr)[0x...]`) into pointer-bearing decomp structs with named struct fields so 64-bit pointer growth never silently reads the wrong member.
 
 ## Native Dolphin SDK (`src/sdk/`) & GX Bridge (`src/video/`)
 - Match upstream signatures from `/home/erlend/Projects/fzero-gx-decomp/include/dolphin/` and `include/dol/` directly; add declarations to `include/fzgx_port/dolphin_sdk.h` only when upstream omits them.
@@ -12,9 +13,10 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Match GameCube GX hardware semantics rather than OpenGL defaults (CW front-face winding under Y-flipped Vulkan projection, `GX_TF_I4`/`GX_TF_I8` alpha=`I` including EFB copies, full `cmode0`/`cmode1` blend factors and `GXSetDstAlpha`, `GXSetCopyClear` propagation on both initial frame clears and `GXCopyTex`, per-draw viewport/scissor scaled by `GXSetDispCopySrc` EFB size, per-vertex `GX_VA_PNMTXIDX` transforms for stitched meshes, retail `GXInit.c` register defaults such as `tevKsel` swap tables, `GENMODE` (`0x00`) as sole authority for TEV stage count, flushing queued FIFO commands before sideband texture/state binds, and routing display lists through `GXCallDisplayList` instead of 32-bit `0x40` FIFO packets).
 - Never dereference `image_ptr` inside `GXInitTexObj*` (buffers may be uninitialized, EFB targets, or populated later), and always pass the resolved host pointer (`s_tex_ptrs[handle_id]`, never a synthetic `GXGetTexObjData` handle) to `fzgx_gx_register_texture`.
 - Key live Vulkan texture and descriptor-set caches by per-handle generation and defer-retire replaced GPU resources per `kFramesInFlight` slot so heap-reused TPL addresses never display stale textures or trigger in-flight Vulkan hazards.
+- Flush CPU-side writes to registered GX texture buffers via `DCStoreRange()`/`DCFlushRange()` so `fzgx_gx_invalidate_tex_ptr()` bumps the live texture generation for Vulkan re-upload.
 
 ## Host-Order Asset Converters (`src/decomp_port/converters/`)
-- Verify binary table header widths (e.g. `u8` vs `u32` counts) and offset bases against decomp readers or retail assets, and deduplicate shared record offsets so in-place byte-swaps are never applied twice.
+- Verify binary table header widths (e.g. `u8` vs `u32` counts), enum values, and record layouts against upstream headers and retail assets, and deduplicate shared record offsets so in-place byte-swaps are never applied twice.
 
 ## Host Subsystems (Input & Shaders)
 - Route all host gamepad rumble through `RumbleLimiter` (`src/input/rumble_limiter.hpp`) so `PADControlMotor` 60 Hz repeats and `RUMBLE_HALF` PWM stay rate-limited and deduplicated while stops go out immediately; honour `ControllerPortConfig::rumble_enabled` and resolve the port's bound `SDL_JoystickID`.

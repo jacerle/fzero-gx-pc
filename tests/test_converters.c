@@ -457,6 +457,90 @@ static void test_misc_converters(void) {
         assert(trk_off == 0x40u && trk[0] == 1u && rec_off == 0x0Cu);
         assert(sample == 441u && vol_slope == 0x1234u && pitch_val == 0x0C00u && pitch_slope == 0x0102u);
     }
+
+    /* snd PACK with commonOffset (mode 2 inline SndNotes), programOffset (high-byte counts),
+     * selectable list[2..], and fxOffset (ReverbHi + Delay = 16 words). */
+    {
+        u8 pack[0x400];
+        u8 *bank = pack + 0xC0;
+        u8 *common = bank + 0x50;
+        u8 *clayer = common + 0x10;
+        u8 *cnote0 = clayer + 0x20;
+        u8 *cnote1 = clayer + 0x50;
+        u8 *plist = bank + 0x100;
+        u8 *part0 = plist + 0x08;
+        u8 *prog0 = part0 + 0x08;
+        u8 *player = prog0 + 0x10;
+        u8 *pnote = player + 0x28;
+        u8 *fx = bank + 0x200;
+        u8 *fxrec = fx + 0x08;
+        u16 list2, list3, c0_samp, c1_samp, c1_atk, p_samp;
+        u32 fx_delay_l, fx_delay_r, fx_out_s;
+
+        memset(pack, 0, sizeof(pack));
+        put_be32(pack + 0x00, 0x67636178u); /* 'gcax' */
+        put_be32(pack + 0x04, 0x4454504Bu); /* 'DTPK' */
+        put_be32(pack + 0x08, 0x02280000u);
+        put_be32(pack + 0xA4, 0x54424C44u); /* 'TBLD' */
+        put_be32(pack + 0xAC, 0x300u);      /* bankDataSize */
+
+        put_be32(bank + 0x1C, 0x100u); /* programOffset */
+        put_be32(bank + 0x28, 0x50u);  /* commonOffset */
+        put_be32(bank + 0x30, 0x200u); /* fxOffset */
+        put_be16(bank + 0x3C, 0x0200u); /* list[0]: 2 selectable lists */
+        put_be16(bank + 0x3E, 0x0008u); /* list[1]: default */
+        put_be16(bank + 0x40, 0x0018u); /* list[2] */
+        put_be16(bank + 0x42, 0x0028u); /* list[3] */
+
+        /* commonOffset: mode 2, 1 layer at +0x10, count = 1 (2 inline notes at +0x20, +0x50) */
+        common[0] = 2u;
+        put_be16(common + 8, 0x0010u);
+        put_be16(clayer + 0, 1u);
+        put_be16(cnote0 + 2, 256u);
+        put_be16(cnote1 + 2, 257u);
+        put_be16(cnote1 + 0x0C, 0x0123u); /* attackRate */
+
+        /* programOffset: part_count = 1 (high byte 0x0100), prog_count = 1 (0x0100), mode 1 with shared note */
+        put_be16(plist + 0, 0x0100u);
+        put_be16(plist + 2, 0x0008u);
+        put_be16(plist + 4, 0x0008u); /* duplicate part_off -> must not double-swap */
+        put_be16(part0 + 0, 0x0100u);
+        put_be16(part0 + 2, 0x0008u);
+        put_be16(part0 + 4, 0x0008u); /* duplicate prog_off -> must not double-swap */
+        prog0[0] = 1u; /* mode 1 */
+        put_be16(prog0 + 8, 0x0010u);
+        put_be16(player + 0, 2u);
+        player[0x20] = 60u; /* min */
+        player[0x21] = 61u; /* max */
+        put_be16(player + 0x22, 0x0028u);
+        put_be16(player + 0x24, 0x0028u); /* shared note -> must not double-swap */
+        put_be16(pnote + 2, 300u);
+
+        /* fxOffset: count = 0, auxA = 1 (REVERB_HI, 24B), auxB = 3 (DELAY, 36B) -> 16 words */
+        put_be32(fx + 0, 0u);
+        put_be32(fx + 4, 0x08u);
+        put_be32(fxrec + 0, 0x01030000u);
+        put_be32(fxrec + 7 * 4, 60u);  /* delay[0] */
+        put_be32(fxrec + 8 * 4, 120u); /* delay[1] */
+        put_be32(fxrec + 15 * 4, 100u); /* output[2] */
+
+        fzgx_snd_pack_to_host_order(pack, sizeof(pack));
+
+        memcpy(&list2, bank + 0x40, 2u);
+        memcpy(&list3, bank + 0x42, 2u);
+        memcpy(&c0_samp, cnote0 + 2, 2u);
+        memcpy(&c1_samp, cnote1 + 2, 2u);
+        memcpy(&c1_atk, cnote1 + 0x0C, 2u);
+        memcpy(&p_samp, pnote + 2, 2u);
+        memcpy(&fx_delay_l, fxrec + 7 * 4, 4u);
+        memcpy(&fx_delay_r, fxrec + 8 * 4, 4u);
+        memcpy(&fx_out_s, fxrec + 15 * 4, 4u);
+
+        assert(list2 == 0x0018u && list3 == 0x0028u);
+        assert(c0_samp == 256u && c1_samp == 257u && c1_atk == 0x0123u);
+        assert(p_samp == 300u);
+        assert(fx_delay_l == 60u && fx_delay_r == 120u && fx_out_s == 100u);
+    }
 }
 
 static void test_save_and_ghost_converters(void) {

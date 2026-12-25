@@ -229,32 +229,116 @@ static void swap_snd_note(u8 *note, const u8 *bank_end) {
     swap_u16_at(note, 0x2Au); /* volModDepth */
 }
 
-static void swap_snd_program(u8 *prog, const u8 *bank_end) {
+static u32 snd_fx_type_bytes(u32 fx_type) {
+    switch (fx_type) {
+    case 0u: return 20u; /* SND_FX_REVERB_STD */
+    case 1u: return 24u; /* SND_FX_REVERB_HI */
+    case 2u: return 12u; /* SND_FX_CHORUS */
+    case 3u: return 36u; /* SND_FX_DELAY */
+    case 4u: return 20u; /* SND_FX_REVERB_HI_DPL2 */
+    default: return 0u;
+    }
+}
+
+static void swap_snd_program(const u8 *bank, u8 *prog, const u8 *bank_end,
+                             u32 *swapped_progs, size_t *swapped_count, size_t swapped_cap) {
+    u32 prog_rel;
+    u8 mode;
     u32 l;
-    if (prog + 16u > bank_end) {
+    size_t s;
+    u16 layer_offs[4];
+
+    if (prog < bank || prog + 16u > bank_end) {
         return;
     }
+
+    prog_rel = (u32)(prog - bank);
+    for (s = 0u; s < *swapped_count; s++) {
+        if (swapped_progs[s] == prog_rel) {
+            return;
+        }
+    }
+    if (*swapped_count < swapped_cap) {
+        swapped_progs[(*swapped_count)++] = prog_rel;
+    }
+
+    mode = prog[0];
     /* ((u16*)prog)[4..7] are 4 layer offsets relative to prog */
     for (l = 0u; l < 4u; l++) {
-        u16 loff;
         swap_u16_at(prog, 8u + l * 2u);
-        memcpy(&loff, prog + 8u + l * 2u, 2u);
-        if (loff != 0u && prog + loff + 0x24u <= bank_end) {
+        memcpy(&layer_offs[l], prog + 8u + l * 2u, 2u);
+    }
+
+    for (l = 0u; l < 4u; l++) {
+        u16 loff = layer_offs[l];
+        u32 prev;
+        int seen = 0;
+        if (loff == 0u || prog + loff + 0x20u > bank_end) {
+            continue;
+        }
+        for (prev = 0u; prev < l; prev++) {
+            if (layer_offs[prev] == loff) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen) {
+            continue;
+        }
+
+        {
             u8 *layer = prog + loff;
             u16 ncount;
-            u32 n;
             swap_u16_at(layer, 0x00u); /* SndLayer.count */
             memcpy(&ncount, layer, 2u);
-            for (n = 0u; n <= (u32)ncount; n++) {
-                size_t noff_pos = 0x22u + (size_t)n * 2u;
-                u16 noff;
-                if (layer + noff_pos + 2u > bank_end) {
-                    break;
+
+            if (mode == 1u) {
+                /* mode 1: u8 min (+0x20), u8 max (+0x21), u16 offs[max - min + 1] (+0x22) */
+                if (layer + 0x22u <= bank_end) {
+                    u8 min_k = layer[0x20u];
+                    u8 max_k = layer[0x21u];
+                    if (max_k >= min_k) {
+                        u32 span = (u32)(max_k - min_k) + 1u;
+                        u32 d;
+                        for (d = 0u; d < span; d++) {
+                            size_t noff_pos = 0x22u + (size_t)d * 2u;
+                            if (layer + noff_pos + 2u > bank_end) {
+                                span = d;
+                                break;
+                            }
+                            swap_u16_at(layer, noff_pos);
+                        }
+                        for (d = 0u; d < span; d++) {
+                            u16 noff;
+                            u32 pd;
+                            int nseen = 0;
+                            memcpy(&noff, layer + 0x22u + (size_t)d * 2u, 2u);
+                            if (noff == 0u || layer + noff + 0x30u > bank_end) {
+                                continue;
+                            }
+                            for (pd = 0u; pd < d; pd++) {
+                                u16 prev_noff;
+                                memcpy(&prev_noff, layer + 0x22u + (size_t)pd * 2u, 2u);
+                                if (prev_noff == noff) {
+                                    nseen = 1;
+                                    break;
+                                }
+                            }
+                            if (!nseen) {
+                                swap_snd_note(layer + noff, bank_end);
+                            }
+                        }
+                    }
                 }
-                swap_u16_at(layer, noff_pos);
-                memcpy(&noff, layer + noff_pos, 2u);
-                if (noff != 0u && layer + noff + 0x30u <= bank_end) {
-                    swap_snd_note(layer + noff, bank_end);
+            } else {
+                /* mode 0 and mode 2: inline SndNote[0..count] starting at layer + 0x20 (&layer->min) */
+                u32 n;
+                for (n = 0u; n <= (u32)ncount; n++) {
+                    u8 *note = layer + 0x20u + (size_t)n * 0x30u;
+                    if (note + 0x30u > bank_end) {
+                        break;
+                    }
+                    swap_snd_note(note, bank_end);
                 }
             }
         }
@@ -264,6 +348,10 @@ static void swap_snd_program(u8 *prog, const u8 *bank_end) {
 static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
     const u8 *bank_end = bank + bank_size;
     u32 list_off, prog_off, level_off, seq_off, common_off, track_off, fx_off, wave_off;
+    u16 list_hdr;
+    u32 list_count;
+    u32 swapped_progs[1024];
+    size_t swapped_prog_count = 0u;
     size_t i;
 
     if (bank_size < 0x40u) {
@@ -274,8 +362,18 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
         swap_u32_at(bank, 0x18u + i * 4u);
     }
     swap_u32_at(bank, 0x38u); /* waveOffset */
-    swap_u16_at(bank, 0x3Cu); /* list[0] */
-    swap_u16_at(bank, 0x3Eu); /* list[1] */
+    swap_u16_at(bank, 0x3Cu); /* list[0]: high byte = selectable list count */
+    swap_u16_at(bank, 0x3Eu); /* list[1]: default list offset */
+
+    memcpy(&list_hdr, bank + 0x3Cu, 2u);
+    list_count = (u32)(list_hdr >> 8);
+    for (i = 0u; i < (size_t)list_count; i++) {
+        size_t pos = 0x40u + i * 2u; /* list[2 + i] */
+        if (pos + 2u > bank_size) {
+            break;
+        }
+        swap_u16_at(bank, pos);
+    }
 
     memcpy(&list_off,   bank + 0x18u, 4u);
     memcpy(&prog_off,   bank + 0x1Cu, 4u);
@@ -288,7 +386,7 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
     (void)list_off;
     (void)level_off;
 
-    /* 1. FX table (fxOffset): u32 count, u32 offsets[count + 1], each record is up to 10 u32 words */
+    /* 1. FX table (fxOffset): u32 count, u32 offsets[count + 1] */
     if (fx_off != 0u && fx_off + 4u <= bank_size) {
         u8 *fx = bank + fx_off;
         u32 count;
@@ -297,15 +395,37 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
         if (count < 256u) {
             for (i = 0u; i <= (size_t)count; i++) {
                 u32 rec_off;
+                size_t j;
+                int seen = 0;
                 if (fx + (i + 1u) * 4u + 4u > bank_end) {
                     break;
                 }
                 swap_u32_at(fx, (i + 1u) * 4u);
                 memcpy(&rec_off, fx + (i + 1u) * 4u, 4u);
-                if (rec_off != 0u && fx + rec_off + 4u <= bank_end) {
+                for (j = 0u; j < i; j++) {
+                    u32 prev_off;
+                    memcpy(&prev_off, fx + (j + 1u) * 4u, 4u);
+                    if (prev_off == rec_off) {
+                        seen = 1;
+                        break;
+                    }
+                }
+                if (!seen && rec_off != 0u && fx + rec_off + 4u <= bank_end) {
                     u8 *rec = fx + rec_off;
+                    u32 hdr;
+                    u32 aux_a_bytes;
+                    u32 aux_b_bytes;
+                    u32 words;
                     u32 w;
-                    for (w = 0u; w < 10u; w++) {
+                    swap_u32_at(rec, 0u);
+                    memcpy(&hdr, rec, 4u);
+                    aux_a_bytes = snd_fx_type_bytes((hdr >> 24) & 0xFFu);
+                    aux_b_bytes = snd_fx_type_bytes((hdr >> 16) & 0xFFu);
+                    words = 1u + (aux_a_bytes + aux_b_bytes) / 4u;
+                    if (words > 19u) {
+                        words = 19u;
+                    }
+                    for (w = 1u; w < words; w++) {
                         if (rec + (size_t)w * 4u + 4u > bank_end) {
                             break;
                         }
@@ -323,13 +443,23 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
         for (i = 0u; i <= (size_t)count; i++) {
             u32 entry;
             u32 rec_off;
+            size_t j;
+            int seen = 0;
             if (seq + 4u + i * 4u + 4u > bank_end) {
                 break;
             }
             swap_u32_at(seq, 4u + i * 4u);
             memcpy(&entry, seq + 4u + i * 4u, 4u);
             rec_off = entry & 0xFFFFu;
-            if (rec_off != 0u && seq + rec_off + 4u <= bank_end) {
+            for (j = 0u; j < i; j++) {
+                u32 prev_entry;
+                memcpy(&prev_entry, seq + 4u + j * 4u, 4u);
+                if ((prev_entry & 0xFFFFu) == rec_off) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen && rec_off != 0u && seq + rec_off + 4u <= bank_end) {
                 u8 *rec = seq + rec_off;
                 u32 sub_count = rec[0];
                 u32 s;
@@ -371,6 +501,9 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
                 u32 r;
                 for (r = 0u; r <= last_reg && reg + 0x18u <= bank_end; r++) {
                     u32 reg_size = reg[0];
+                    const u8 *reg_end = (reg_size >= 0x18u && reg + reg_size <= bank_end)
+                                            ? (reg + reg_size)
+                                            : bank_end;
                     u8 *zone_base = reg + 0x0Cu; /* SndRegion.zone[0] */
                     u32 z;
                     swap_u16_at(reg, 2u); /* SndRegion.sample */
@@ -382,7 +515,7 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
                             /* SndPitchZone (6 bytes): u8 key, u8 pad, u16 val, s16 slope */
                             for (k = 0u; k < zcnt; k++) {
                                 size_t pos = (size_t)zoff + (size_t)k * 6u;
-                                if (zone_base + pos + 6u <= bank_end) {
+                                if (zone_base + pos + 6u <= reg_end) {
                                     swap_u16_at(zone_base, pos + 2u);
                                     swap_u16_at(zone_base, pos + 4u);
                                 }
@@ -391,7 +524,7 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
                             /* SndZone (4 bytes): u8 key, u8 val, s16 slope */
                             for (k = 0u; k < zcnt; k++) {
                                 size_t pos = (size_t)zoff + (size_t)k * 4u;
-                                if (zone_base + pos + 4u <= bank_end) {
+                                if (zone_base + pos + 4u <= reg_end) {
                                     swap_u16_at(zone_base, pos + 2u);
                                 }
                             }
@@ -434,37 +567,51 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
 
     /* 5. Common program (commonOffset) and 2-level program table (programOffset) */
     if (common_off != 0u && common_off + 16u <= bank_size) {
-        swap_snd_program(bank + common_off, bank_end);
+        swap_snd_program(bank, bank + common_off, bank_end,
+                         swapped_progs, &swapped_prog_count, 1024u);
     }
     if (prog_off != 0u && prog_off + 4u <= bank_size) {
         u8 *plist = bank + prog_off;
-        u16 part_count;
+        u16 raw_part_hdr;
+        u32 part_count;
         swap_u16_at(plist, 0u);
-        memcpy(&part_count, plist, 2u);
-        if (part_count < 256u) {
-            for (i = 0u; i <= (size_t)part_count; i++) {
-                u16 part_off;
-                if (plist + (i + 1u) * 2u + 2u > bank_end) {
+        memcpy(&raw_part_hdr, plist, 2u);
+        part_count = (u32)(raw_part_hdr >> 8);
+        for (i = 0u; i <= (size_t)part_count; i++) {
+            u16 part_off;
+            size_t j;
+            int seen_part = 0;
+            if (plist + (i + 1u) * 2u + 2u > bank_end) {
+                break;
+            }
+            swap_u16_at(plist, (i + 1u) * 2u);
+            memcpy(&part_off, plist + (i + 1u) * 2u, 2u);
+            for (j = 0u; j < i; j++) {
+                u16 prev_part_off;
+                memcpy(&prev_part_off, plist + (j + 1u) * 2u, 2u);
+                if (prev_part_off == part_off) {
+                    seen_part = 1;
                     break;
                 }
-                swap_u16_at(plist, (i + 1u) * 2u);
-                memcpy(&part_off, plist + (i + 1u) * 2u, 2u);
-                if (part_off != 0u && plist + part_off + 4u <= bank_end) {
-                    u8 *part = plist + part_off;
-                    u16 prog_count;
-                    u32 p;
-                    swap_u16_at(part, 0u);
-                    memcpy(&prog_count, part, 2u);
-                    for (p = 0u; p <= (u32)prog_count; p++) {
-                        u16 po;
-                        if (part + ((size_t)p + 1u) * 2u + 2u > bank_end) {
-                            break;
-                        }
-                        swap_u16_at(part, ((size_t)p + 1u) * 2u);
-                        memcpy(&po, part + ((size_t)p + 1u) * 2u, 2u);
-                        if (po != 0u && part + po + 16u <= bank_end) {
-                            swap_snd_program(part + po, bank_end);
-                        }
+            }
+            if (!seen_part && part_off != 0u && plist + part_off + 4u <= bank_end) {
+                u8 *part = plist + part_off;
+                u16 raw_prog_hdr;
+                u32 prog_count;
+                u32 p;
+                swap_u16_at(part, 0u);
+                memcpy(&raw_prog_hdr, part, 2u);
+                prog_count = (u32)(raw_prog_hdr >> 8);
+                for (p = 0u; p <= prog_count; p++) {
+                    u16 po;
+                    if (part + ((size_t)p + 1u) * 2u + 2u > bank_end) {
+                        break;
+                    }
+                    swap_u16_at(part, ((size_t)p + 1u) * 2u);
+                    memcpy(&po, part + ((size_t)p + 1u) * 2u, 2u);
+                    if (po != 0u && part + po + 16u <= bank_end) {
+                        swap_snd_program(bank, part + po, bank_end,
+                                         swapped_progs, &swapped_prog_count, 1024u);
                     }
                 }
             }

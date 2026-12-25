@@ -324,6 +324,9 @@ void fzgx_gx_register_texture(int32_t tex_id, const void* data, uint32_t width, 
 void fzgx_gx_register_texture_fast(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt) {
     fzgx::global_gx_state().register_texture(tex_id, data, width, height, gx_fmt, false);
 }
+void fzgx_gx_invalidate_texture(int32_t tex_id) {
+    fzgx::global_gx_state().invalidate_texture(tex_id);
+}
 void fzgx_gx_set_projection(const float row_major_4x4[16], bool is_ortho) {
     if (row_major_4x4) {
         fzgx::global_gx_state().set_projection(row_major_4x4, is_ortho);

@@ -1,0 +1,16 @@
+--- a/src/rel/main_rel/bg_common.c
++++ b/src/rel/main_rel/bg_common.c
+@@ -1635,10 +1635,10 @@
+ 
+ void starter_compo_read_done_callback(uintptr_t request) {
+     if (OSIsThreadTerminated(&starter_compo_thread) == 0 || starter_compo_state == STARTER_COMPO_CANCELED) {
+         return;
+     }
+     starter_compo_state = STARTER_COMPO_BUSY;
+-    OSCreateThread(&starter_compo_thread, (void *(*)(void *))starter_compo_decode_thread, 0,
+-                   starter_compo_thread_stack + sizeof(starter_compo_thread_stack), 0x1000, 0x1E, 1);
+-    OSResumeThread(&starter_compo_thread);
++    /* fzgx-pc: single-threaded host port decodes the 128x128 countdown JPEG directly. */
++    (void)request;
++    starter_compo_decode_thread();
+ }

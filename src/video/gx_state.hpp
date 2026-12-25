@@ -301,6 +301,7 @@ public:
                           uint32_t height,
                           uint32_t gx_fmt,
                           bool force_invalidate = true);
+    void invalidate_texture(int32_t tex_id);
     bool lookup_texture(int32_t tex_id, LiveTextureDesc& out) const;
 
     // Immediate primitive submission (GXBegin / GXPosition / GXEnd style)
