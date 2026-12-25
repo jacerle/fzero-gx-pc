@@ -1626,7 +1626,58 @@ void test_gx_live_texture_rebind_invalidation() {
     fzgx::GxStateProcessor::LiveTextureDesc d4{};
     assert(gx.lookup_texture(7, d4));
     assert(d4.generation == d3.generation);
+}
 
+void test_gx_initial_clear_and_pnmtxidx() {
+    fzgx::GxStateProcessor gx;
+
+    // Default initial clear alpha is 0.0 (matching GameCube GXSetCopyClear({0,0,0,0}))
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+    gx.end_frame();
+    const auto f0 = gx.completed_frame();
+    assert(f0.initial_clear_rgba[3] == 0.0f);
+
+    // Load two distinct bone position matrices into slots 0 (+10, 0, 0) and 1 (0, +20, 0)
+    const float m0[12] = {1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float m1[12] = {1, 0, 0, 0, 0, 1, 0, 20, 0, 0, 1, 0};
+    gx.load_pos_mtx(0, m0);
+    gx.load_pos_mtx(1, m1);
+
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+    std::vector<uint8_t> fifo;
+    auto push_be16 = [&](uint16_t v) {
+        fifo.push_back(static_cast<uint8_t>(v >> 8));
+        fifo.push_back(static_cast<uint8_t>(v & 0xFF));
+    };
+    auto push_be32 = [&](uint32_t v) {
+        fifo.push_back(static_cast<uint8_t>(v >> 24));
+        fifo.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+        fifo.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        fifo.push_back(static_cast<uint8_t>(v & 0xFF));
+    };
+    auto push_f32 = [&](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, 4);
+        push_be32(u);
+    };
+    // CP VCD_LO (0x50): PNMTXIDX enabled (bit 0) + POS direct (bits 9..10 = 1)
+    fifo.push_back(0x08); fifo.push_back(0x50); push_be32(1u | (1u << 9));
+    // CP VAT_A[0] (0x70): POS_CNT=3 (bit 0), POS_TYPE=F32 (4 << 1)
+    fifo.push_back(0x08); fifo.push_back(0x70); push_be32(1u | (4u << 1));
+    // GX_TRIANGLES (0x90), 3 vertices: v0 uses slot 0 (idx 0), v1 uses slot 1 (idx 3), v2 uses slot 1 (idx 3)
+    fifo.push_back(0x90); push_be16(3);
+    fifo.push_back(0); push_f32(1.0f); push_f32(2.0f); push_f32(3.0f);
+    fifo.push_back(3); push_f32(1.0f); push_f32(2.0f); push_f32(3.0f);
+    fifo.push_back(3); push_f32(4.0f); push_f32(5.0f); push_f32(6.0f);
+
+    std::string err;
+    assert(gx.submit_fifo_bytes(fifo, &err));
+    gx.end_frame();
+    const auto f1 = gx.completed_frame();
+    assert(f1.vertices.size() == 3);
+    assert(std::fabs(f1.vertices[0].pos[0] - 11.0f) < 1e-4f && std::fabs(f1.vertices[0].pos[1] - 2.0f) < 1e-4f);
+    assert(std::fabs(f1.vertices[1].pos[0] - 1.0f) < 1e-4f && std::fabs(f1.vertices[1].pos[1] - 22.0f) < 1e-4f);
+    assert(std::fabs(f1.vertices[2].pos[0] - 4.0f) < 1e-4f && std::fabs(f1.vertices[2].pos[1] - 25.0f) < 1e-4f);
 }
 
 } // namespace
@@ -1657,6 +1708,7 @@ int main() {
     test_gx_tev_evaluator_and_fifo();
     test_gx_host_and_state_decoding();
     test_gx_live_texture_rebind_invalidation();
+    test_gx_initial_clear_and_pnmtxidx();
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);

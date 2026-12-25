@@ -1533,8 +1533,11 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         vkCmdSetScissor(cmd, 0, 1, &sc);
     };
 
-    const std::array<float, 4> bg_clr{
-        viewer_.background_color[0], viewer_.background_color[1], viewer_.background_color[2], 1.0f};
+    const std::array<float, 4> bg_clr =
+        external_live_active_
+            ? frame.initial_clear_rgba
+            : std::array<float, 4>{viewer_.background_color[0], viewer_.background_color[1],
+                                   viewer_.background_color[2], 1.0f};
     bool pass_open = false;
     begin_pass(true, true, bg_clr);
     pass_open = true;

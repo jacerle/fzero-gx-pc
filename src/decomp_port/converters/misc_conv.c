@@ -343,44 +343,64 @@ static void swap_snd_bank_sections(u8 *bank, size_t bank_size) {
         }
     }
 
-    /* 3. Track table (trackOffset): u32 count, u32 offsets[count + 1], each record has SndRegions */
+    /* 3. Track table (trackOffset): u8 count (at byte 0), u32 offsets[count + 1], each record has SndRegions */
     if (track_off != 0u && track_off + 4u <= bank_size) {
         u8 *trk = bank + track_off;
-        u32 count;
-        swap_u32_at(trk, 0u);
-        memcpy(&count, trk, 4u);
-        if (count < 256u) {
-            for (i = 0u; i <= (size_t)count; i++) {
-                u32 rec_off;
-                if (trk + (i + 1u) * 4u + 4u > bank_end) {
+        u32 count = trk[0];
+        for (i = 0u; i <= (size_t)count; i++) {
+            u32 rec_off;
+            size_t j;
+            int seen = 0;
+            if (trk + (i + 1u) * 4u + 4u > bank_end) {
+                break;
+            }
+            swap_u32_at(trk, (i + 1u) * 4u);
+            memcpy(&rec_off, trk + (i + 1u) * 4u, 4u);
+            for (j = 0u; j < i; j++) {
+                u32 prev_off;
+                memcpy(&prev_off, trk + (j + 1u) * 4u, 4u);
+                if (prev_off == rec_off) {
+                    seen = 1;
                     break;
                 }
-                swap_u32_at(trk, (i + 1u) * 4u);
-                memcpy(&rec_off, trk + (i + 1u) * 4u, 4u);
-                if (rec_off != 0u && trk + rec_off + 8u <= bank_end) {
-                    u8 *rec = trk + rec_off;
-                    u32 last_reg = rec[0];
-                    u8 *reg = rec + 8u;
-                    u32 r;
-                    for (r = 0u; r <= last_reg && reg + 0x18u <= bank_end; r++) {
-                        u32 reg_size = reg[0];
-                        u32 z;
-                        swap_u16_at(reg, 2u); /* SndRegion.sample */
-                        for (z = 0u; z < 6u; z++) {
-                            u32 zcnt = reg[0x0Cu + z * 2u];
-                            u32 zoff = reg[0x0Cu + z * 2u + 1u];
-                            u32 k;
+            }
+            if (!seen && rec_off != 0u && trk + rec_off + 8u <= bank_end) {
+                u8 *rec = trk + rec_off;
+                u32 last_reg = rec[0];
+                u8 *reg = rec + 8u;
+                u32 r;
+                for (r = 0u; r <= last_reg && reg + 0x18u <= bank_end; r++) {
+                    u32 reg_size = reg[0];
+                    u8 *zone_base = reg + 0x0Cu; /* SndRegion.zone[0] */
+                    u32 z;
+                    swap_u16_at(reg, 2u); /* SndRegion.sample */
+                    for (z = 0u; z < 6u; z++) {
+                        u32 zcnt = zone_base[z * 2u];
+                        u32 zoff = zone_base[z * 2u + 1u];
+                        u32 k;
+                        if (z == 3u) {
+                            /* SndPitchZone (6 bytes): u8 key, u8 pad, u16 val, s16 slope */
                             for (k = 0u; k < zcnt; k++) {
-                                if (reg + zoff + k * 4u + 4u <= bank_end) {
-                                    swap_u16_at(reg, zoff + k * 4u + 2u); /* SndZone.slope */
+                                size_t pos = (size_t)zoff + (size_t)k * 6u;
+                                if (zone_base + pos + 6u <= bank_end) {
+                                    swap_u16_at(zone_base, pos + 2u);
+                                    swap_u16_at(zone_base, pos + 4u);
+                                }
+                            }
+                        } else {
+                            /* SndZone (4 bytes): u8 key, u8 val, s16 slope */
+                            for (k = 0u; k < zcnt; k++) {
+                                size_t pos = (size_t)zoff + (size_t)k * 4u;
+                                if (zone_base + pos + 4u <= bank_end) {
+                                    swap_u16_at(zone_base, pos + 2u);
                                 }
                             }
                         }
-                        if (reg_size < 0x18u) {
-                            break;
-                        }
-                        reg += reg_size;
                     }
+                    if (reg_size < 0x18u) {
+                        break;
+                    }
+                    reg += reg_size;
                 }
             }
         }

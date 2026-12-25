@@ -226,10 +226,21 @@ int run_headless_boot(const char* rom_path_override,
         if (dump_gx_frame > 0 && frames == dump_gx_frame) {
             const auto gx_frame = global_gx_state().completed_frame();
             std::cout << "[gx-dump] frame=" << frames << " items=" << gx_frame.items.size()
-                      << " verts=" << gx_frame.vertices.size() << "\n";
+                      << " verts=" << gx_frame.vertices.size()
+                      << " efb_copies=" << gx_frame.efb_copy_count
+                      << " init_clear=(" << gx_frame.initial_clear_rgba[0] << ","
+                      << gx_frame.initial_clear_rgba[1] << "," << gx_frame.initial_clear_rgba[2] << ","
+                      << gx_frame.initial_clear_rgba[3] << ")\n";
             size_t shown = 0;
             for (const auto& it : gx_frame.items) {
-                if (it.type != GxCommandItem::Type::Draw) continue;
+                if (it.type == GxCommandItem::Type::EfbCopy) {
+                    const auto& ec = it.efb_copy;
+                    std::cout << "  efb_copy target=" << ec.target_efb_id
+                              << " src=(" << ec.src_x << "," << ec.src_y << "," << ec.src_w << "x" << ec.src_h << ")"
+                              << " dst=(" << ec.dst_w << "x" << ec.dst_h << ") fmt=" << ec.copy_fmt
+                              << " clear=" << (ec.clear_efb ? 1 : 0) << "\n";
+                    continue;
+                }
                 const auto& d = it.draw;
                 GxStateProcessor::LiveTextureDesc desc{};
                 const bool found = global_gx_state().lookup_texture(d.tex_ids[0], desc);

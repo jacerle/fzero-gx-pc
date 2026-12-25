@@ -7,6 +7,9 @@ BUILD_DIR="$ROOT/build/linux-debug"
 
 cd "$ROOT"
 
+# Clear git hook env vars so sub-repo git commands target $DECOMP_DIR, not the caller's index.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 # Mechanical port-boundary guardrail: upstream decomp tree must stay clean.
 if [[ -d "$DECOMP_DIR/.git" ]] && [[ -n "$(git -C "$DECOMP_DIR" status --porcelain)" ]]; then
     echo "ERROR: $DECOMP_DIR has uncommitted modifications." >&2

@@ -413,6 +413,50 @@ static void test_misc_converters(void) {
         memcpy(&wave_off, pack + 0xC0 + 0x38, 4u);
         assert(wave_off == 0x1234u);
     }
+
+    /* snd PACK with trackOffset (u8 count at byte 0, SndRegion, SndZone, SndPitchZone) */
+    {
+        u8 pack[0x200];
+        u8 *bank = pack + 0xC0;
+        u8 *trk = bank + 0x40;
+        u8 *rec = trk + 0x0C;
+        u8 *reg = rec + 0x08;
+        u8 *zbase = reg + 0x0C;
+        u32 trk_off, rec_off;
+        u16 sample, vol_slope, pitch_val, pitch_slope;
+        memset(pack, 0, sizeof(pack));
+        put_be32(pack + 0x00, 0x67636178u); /* 'gcax' */
+        put_be32(pack + 0x04, 0x4454504Bu); /* 'DTPK' */
+        put_be32(pack + 0x08, 0x02280000u);
+        put_be32(pack + 0xA4, 0x54424C44u); /* 'TBLD' */
+        put_be32(pack + 0xAC, 0x100u);      /* bankDataSize */
+        put_be32(bank + 0x2C, 0x40u);       /* SndBank.trackOffset */
+
+        /* Track table: u8 count = 1 (tracks 0..1), 2 x u32 offsets at +4, +8 */
+        trk[0] = 1u;
+        put_be32(trk + 4, 0x0Cu);
+        put_be32(trk + 8, 0x0Cu);
+        /* Track record 0 at trk + 0x0C: lastRegion = 0, SndRegion at rec + 8 */
+        rec[0] = 0u;
+        reg[0] = 0x28u; /* SndRegion.size */
+        put_be16(reg + 2, 441u); /* SndRegion.sample */
+        /* zone[0] (volume SndZone, 4B) at zbase + 0x0C; zone[3] (SndPitchZone, 6B) at zbase + 0x10 */
+        zbase[0] = 1u; zbase[1] = 0x0Cu;
+        zbase[6] = 1u; zbase[7] = 0x10u;
+        put_be16(zbase + 0x0C + 2, 0x1234u); /* SndZone.slope */
+        put_be16(zbase + 0x10 + 2, 0x0C00u); /* SndPitchZone.val */
+        put_be16(zbase + 0x10 + 4, 0x0102u); /* SndPitchZone.slope */
+
+        fzgx_snd_pack_to_host_order(pack, sizeof(pack));
+        memcpy(&trk_off, bank + 0x2C, 4u);
+        memcpy(&rec_off, trk + 4, 4u);
+        memcpy(&sample, reg + 2, 2u);
+        memcpy(&vol_slope, zbase + 0x0C + 2, 2u);
+        memcpy(&pitch_val, zbase + 0x10 + 2, 2u);
+        memcpy(&pitch_slope, zbase + 0x10 + 4, 2u);
+        assert(trk_off == 0x40u && trk[0] == 1u && rec_off == 0x0Cu);
+        assert(sample == 441u && vol_slope == 0x1234u && pitch_val == 0x0C00u && pitch_slope == 0x0102u);
+    }
 }
 
 static void test_save_and_ghost_converters(void) {

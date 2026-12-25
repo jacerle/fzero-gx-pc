@@ -456,7 +456,7 @@ void GxStateProcessor::reset_state() {
     has_scissor_ = false;
     scissor_offset_x_ = 0;
     scissor_offset_y_ = 0;
-    copy_clear_rgba_ = {0.0f, 0.0f, 0.0f, 1.0f};
+    copy_clear_rgba_ = {0.0f, 0.0f, 0.0f, 0.0f};
     copy_clear_z_ = 0x00FFFFFFu;
     vtx_desc_mask_ = (1u << 9) | (1u << 10) | (1u << 11) | (1u << 13);
     use_vtxfmt1_ = false;
@@ -492,6 +492,7 @@ void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target
     active_.vertices.clear();
     active_.indices.clear();
     active_.items.clear();
+    active_.initial_clear_rgba = copy_clear_rgba_;
     active_.efb_copy_count = 0;
     active_.max_tev_stages = 1;
     in_primitive_ = false;
@@ -688,24 +689,30 @@ void GxStateProcessor::bind_texture(uint32_t tex_map, int32_t tex_id) {
 
 void GxStateProcessor::compute_mvp_and_mv(std::array<float, 16>& out_mvp,
                                           std::array<float, 16>& out_mv,
-                                          std::array<float, 16>& out_nrm) const {
-    const auto& pm = pos_mtx_[current_mtx_];
-    // Convert row-major 3x4 -> column-major 4x4
+                                          std::array<float, 16>& out_nrm,
+                                          bool identity_mv) const {
     std::array<float, 16> mv{};
-    mv[0] = pm[0];  mv[4] = pm[1];  mv[8]  = pm[2];  mv[12] = pm[3];
-    mv[1] = pm[4];  mv[5] = pm[5];  mv[9]  = pm[6];  mv[13] = pm[7];
-    mv[2] = pm[8];  mv[6] = pm[9];  mv[10] = pm[10]; mv[14] = pm[11];
-    mv[3] = 0.0f;   mv[7] = 0.0f;   mv[11] = 0.0f;   mv[15] = 1.0f;
+    if (identity_mv) {
+        mv[0] = 1.0f; mv[5] = 1.0f; mv[10] = 1.0f; mv[15] = 1.0f;
+    } else {
+        const auto& pm = pos_mtx_[current_mtx_];
+        // Convert row-major 3x4 -> column-major 4x4
+        mv[0] = pm[0];  mv[4] = pm[1];  mv[8]  = pm[2];  mv[12] = pm[3];
+        mv[1] = pm[4];  mv[5] = pm[5];  mv[9]  = pm[6];  mv[13] = pm[7];
+        mv[2] = pm[8];  mv[6] = pm[9];  mv[10] = pm[10]; mv[14] = pm[11];
+        mv[3] = 0.0f;   mv[7] = 0.0f;   mv[11] = 0.0f;   mv[15] = 1.0f;
+    }
 
     const auto proj_vk = gx_build_vulkan_projection(
         proj_mtx_.data(), is_ortho_, active_.aspect_ratio, active_.hor_plus, 4.0f / 3.0f);
 
     out_mv = mv;
     out_nrm = mv;
-    out_mvp = mul_col_major(proj_vk, mv);
+    out_mvp = identity_mv ? proj_vk : mul_col_major(proj_vk, mv);
 }
 
-void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, bool has_vtx_color, bool env_map_uv1) {
+void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, bool has_vtx_color, bool env_map_uv1,
+                                 bool identity_mv) {
     if (index_count == 0) return;
 
     GxCommandItem item{};
@@ -713,7 +720,7 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     auto& d = item.draw;
     d.first_index = first_index;
     d.index_count = index_count;
-    compute_mvp_and_mv(d.mvp, d.modelview, d.normal_mat);
+    compute_mvp_and_mv(d.mvp, d.modelview, d.normal_mat, identity_mv);
     d.mat_color = mat_color_;
     d.ambient_color = ambient_color_;
     d.light_dir_intensity = light_dir_intensity_;
@@ -1218,6 +1225,7 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
             std::vector<GxVertex> tmp_v;
             std::vector<uint32_t> tmp_i;
             bool has_vtx_color = false;
+            bool use_identity_mv = false;
 
             if (cp_vcd_lo_ == 0u && cp_vcd_hi_ == 0u) {
                 // Legacy path for synthetic tests that call set_vtx_desc() without CP VCD/VAT writes.
@@ -1355,15 +1363,24 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                     }
                 };
 
+                const bool has_pnmtxidx = (cp_vcd_lo_ & 1u) != 0u;
+                use_identity_mv = has_pnmtxidx;
                 tmp_v.reserve(vcount);
                 for (uint16_t vi = 0; vi < vcount; ++vi) {
                     GxVertex v{};
                     v.normal[0] = 0.0f; v.normal[1] = 1.0f; v.normal[2] = 0.0f;
                     v.color[0] = 1.0f; v.color[1] = 1.0f; v.color[2] = 1.0f; v.color[3] = 1.0f;
 
+                    uint32_t vtx_mtx_slot = current_mtx_;
                     for (uint32_t m = 0; m <= 8u; ++m) {
                         if ((cp_vcd_lo_ >> m) & 1u) {
-                            (void)br.read_u8();
+                            const uint8_t idx = br.read_u8();
+                            if (m == 0u) {
+                                const uint32_t slot = static_cast<uint32_t>(idx) / 3u;
+                                if (slot < pos_mtx_.size()) {
+                                    vtx_mtx_slot = slot;
+                                }
+                            }
                         }
                     }
                     if (pos_mode == 1u) {
@@ -1387,6 +1404,18 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                         br.skip((nrm_is_nbt && nrm_nbt3) ? 3 : 1);
                     } else if (nrm_mode == 3u) {
                         br.skip((nrm_is_nbt && nrm_nbt3) ? 6 : 2);
+                    }
+
+                    if (has_pnmtxidx) {
+                        const auto& pm = pos_mtx_[vtx_mtx_slot];
+                        const float px = v.pos[0], py = v.pos[1], pz = v.pos[2];
+                        v.pos[0] = pm[0] * px + pm[1] * py + pm[2] * pz + pm[3];
+                        v.pos[1] = pm[4] * px + pm[5] * py + pm[6] * pz + pm[7];
+                        v.pos[2] = pm[8] * px + pm[9] * py + pm[10] * pz + pm[11];
+                        const float nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
+                        v.normal[0] = pm[0] * nx + pm[1] * ny + pm[2] * nz;
+                        v.normal[1] = pm[4] * nx + pm[5] * ny + pm[6] * nz;
+                        v.normal[2] = pm[8] * nx + pm[9] * ny + pm[10] * nz;
                     }
 
                     if (clr0_mode == 1u) {
@@ -1468,7 +1497,7 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                 for (uint32_t idx : tmp_i) {
                     active_.indices.push_back(vbase + idx);
                 }
-                emit_draw(ibase, static_cast<uint32_t>(tmp_i.size()), has_vtx_color, false);
+                emit_draw(ibase, static_cast<uint32_t>(tmp_i.size()), has_vtx_color, false, use_identity_mv);
             }
         } else {
             return fail("Unsupported GX FIFO opcode: 0x" + std::to_string(cmd));

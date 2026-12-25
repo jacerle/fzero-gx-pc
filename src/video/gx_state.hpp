@@ -245,6 +245,7 @@ struct GxFrameCommands {
     std::vector<GxVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<GxCommandItem> items;
+    std::array<float, 4> initial_clear_rgba{0.0f, 0.0f, 0.0f, 0.0f};
     uint32_t efb_copy_count{0};
     uint32_t max_tev_stages{1};
 };
@@ -359,8 +360,10 @@ public:
 private:
     void compute_mvp_and_mv(std::array<float, 16>& out_mvp,
                             std::array<float, 16>& out_mv,
-                            std::array<float, 16>& out_nrm) const;
-    void emit_draw(uint32_t first_index, uint32_t index_count, bool has_vtx_color, bool env_map_uv1);
+                            std::array<float, 16>& out_nrm,
+                            bool identity_mv = false) const;
+    void emit_draw(uint32_t first_index, uint32_t index_count, bool has_vtx_color, bool env_map_uv1,
+                   bool identity_mv = false);
     void apply_bp_register(uint32_t reg_val);
     void apply_cp_register(uint8_t cp_reg, uint32_t val);
     void apply_xf_register(uint16_t addr, uint32_t val);
@@ -394,7 +397,7 @@ private:
     bool has_scissor_{false};
     int32_t scissor_offset_x_{0};
     int32_t scissor_offset_y_{0};
-    std::array<float, 4> copy_clear_rgba_{0.0f, 0.0f, 0.0f, 1.0f};
+    std::array<float, 4> copy_clear_rgba_{0.0f, 0.0f, 0.0f, 0.0f};
     uint32_t copy_clear_z_{0x00FFFFFFu};
 
     uint32_t vtx_desc_mask_{(1u << 9) | (1u << 10) | (1u << 11) | (1u << 13)};
