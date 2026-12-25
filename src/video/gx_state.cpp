@@ -447,6 +447,8 @@ void GxStateProcessor::reset_state() {
     in_primitive_ = false;
     prim_verts_.clear();
     fifo_staging_.clear();
+    fifo_error_count_ = 0;
+    last_fifo_error_.clear();
     has_prev_completed_ = false;
     interp_alpha_ = 1.0f;
 }
@@ -949,6 +951,12 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
         copy_clear_rgba_[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
     } else if (reg_id == 0x51u) { // GX_BP_REG_COPYCLEARZ
         copy_clear_z_ = reg_val & 0x00FFFFFFu;
+    } else if (reg_id >= 0x94u && reg_id <= 0x97u) { // GX_BP_REG_SETIMAGE3_0..3 (display-list texture binds)
+        const uint32_t map = static_cast<uint32_t>(reg_id - 0x94u);
+        const uint32_t handle_id = reg_val & 0x1FFFFFu;
+        if (handle_id > 0u) {
+            bound_tex_[map] = static_cast<int32_t>(handle_id);
+        }
     } else if (reg_id >= 0xC0u && reg_id <= 0xDFu) {
         const uint32_t stage = (reg_id - 0xC0u) >> 1;
         auto& st = tev_.stages[stage];
@@ -1094,6 +1102,12 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
 
 bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::string* error_out) {
     std::lock_guard lock(mu_);
+    auto fail = [&](std::string msg) -> bool {
+        ++fifo_error_count_;
+        last_fifo_error_ = msg;
+        if (error_out) *error_out = std::move(msg);
+        return false;
+    };
     ByteReader br(bytes);
     while (!br.at_eof()) {
         const uint8_t cmd = br.read_u8();
@@ -1106,8 +1120,7 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
             const uint8_t cp_reg = br.read_u8();
             const uint32_t val = br.read_be32();
             if (!br.ok()) {
-                if (error_out) *error_out = "Truncated GX CP register packet.";
-                return false;
+                return fail("Truncated GX CP register packet.");
             }
             apply_cp_register(cp_reg, val);
         } else if (cmd == 0x48u) { // GX_FIFO_CMD_INVAL_VTX (1-byte command)
@@ -1119,54 +1132,272 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
             for (uint32_t i = 0; i < count; ++i) {
                 const uint32_t val = br.read_be32();
                 if (!br.ok()) {
-                    if (error_out) *error_out = "Truncated GX XF register packet.";
-                    return false;
+                    return fail("Truncated GX XF register packet.");
                 }
                 apply_xf_register(static_cast<uint16_t>(base_addr + i), val);
             }
         } else if (cmd == 0x61u) { // BP reg
             const uint32_t val = br.read_be32();
             if (!br.ok()) {
-                if (error_out) *error_out = "Truncated GX BP register packet.";
-                return false;
+                return fail("Truncated GX BP register packet.");
             }
             apply_bp_register(val);
         } else if (cmd == 0x20u || cmd == 0x28u || cmd == 0x30u || cmd == 0x38u) {
             br.skip(4);
         } else if ((cmd & 0xF8u) >= 0x80u && (cmd & 0xF8u) <= 0xB8u) {
-            // Draw command: decode remaining display list chunk for this primitive
+            const uint8_t prim = cmd & 0xF8u;
+            const uint32_t fmt = cmd & 0x07u;
             const size_t prim_start = br.tell() - 1;
-            const uint16_t vcount = ByteReader::peek_be16(bytes, prim_start + 1);
-            // Compute exact vertex byte size from vtx_desc_mask_
-            const bool is_fmt1 = use_vtxfmt1_ || ((cmd & 0x07u) == 1u);
-            size_t vbytes = 0;
-            for (uint32_t a = 0; a <= 8; ++a) {
-                if (vtx_desc_mask_ & (1u << a)) vbytes += 1;
-            }
-            if (vtx_desc_mask_ & (1u << 9)) vbytes += (is_fmt1 ? 6u : 12u);
-            if (vtx_desc_mask_ & (1u << 25)) vbytes += (is_fmt1 ? 18u : 36u);
-            else if (vtx_desc_mask_ & (1u << 10)) vbytes += (is_fmt1 ? 6u : 12u);
-            if (vtx_desc_mask_ & (1u << 11)) vbytes += 4u;
-            if (vtx_desc_mask_ & (1u << 12)) vbytes += 4u;
-            for (uint32_t a = 13; a <= 20; ++a) {
-                if (vtx_desc_mask_ & (1u << a)) vbytes += ((is_fmt1 && a <= 15) ? 4u : 8u);
-            }
-            const size_t total_prim_bytes = 3u + static_cast<size_t>(vcount) * vbytes;
-            if (prim_start + total_prim_bytes > bytes.size()) {
-                if (error_out) *error_out = "Truncated GX FIFO draw packet.";
-                return false;
+            const uint16_t vcount = br.read_be16();
+            if (!br.ok()) {
+                return fail("Truncated GX FIFO draw header.");
             }
 
             std::vector<GxVertex> tmp_v;
             std::vector<uint32_t> tmp_i;
-            GxDisplayListOptions opts{};
-            opts.use_vtxfmt1 = use_vtxfmt1_;
-            opts.vtx_desc_mask = vtx_desc_mask_;
-            if (!decode_gx_display_list(bytes.subspan(prim_start, total_prim_bytes),
-                                        opts, tmp_v, tmp_i, error_out)) {
-                return false;
+            bool has_vtx_color = false;
+
+            if (cp_vcd_lo_ == 0u && cp_vcd_hi_ == 0u) {
+                // Legacy path for synthetic tests that call set_vtx_desc() without CP VCD/VAT writes.
+                const bool is_fmt1 = use_vtxfmt1_ || (fmt == 1u);
+                size_t vbytes = 0;
+                for (uint32_t a = 0; a <= 8; ++a) {
+                    if (vtx_desc_mask_ & (1u << a)) vbytes += 1;
+                }
+                if (vtx_desc_mask_ & (1u << 9)) vbytes += (is_fmt1 ? 6u : 12u);
+                if (vtx_desc_mask_ & (1u << 25)) vbytes += (is_fmt1 ? 18u : 36u);
+                else if (vtx_desc_mask_ & (1u << 10)) vbytes += (is_fmt1 ? 6u : 12u);
+                if (vtx_desc_mask_ & (1u << 11)) vbytes += 4u;
+                if (vtx_desc_mask_ & (1u << 12)) vbytes += 4u;
+                for (uint32_t a = 13; a <= 20; ++a) {
+                    if (vtx_desc_mask_ & (1u << a)) vbytes += ((is_fmt1 && a <= 15) ? 4u : 8u);
+                }
+                const size_t total_prim_bytes = 3u + static_cast<size_t>(vcount) * vbytes;
+                if (prim_start + total_prim_bytes > bytes.size()) {
+                    return fail("Truncated GX FIFO draw packet.");
+                }
+                GxDisplayListOptions opts{};
+                opts.use_vtxfmt1 = use_vtxfmt1_;
+                opts.vtx_desc_mask = vtx_desc_mask_;
+                std::string dl_err;
+                if (!decode_gx_display_list(bytes.subspan(prim_start, total_prim_bytes),
+                                            opts, tmp_v, tmp_i, &dl_err)) {
+                    return fail(dl_err.empty() ? "Failed decoding GX display list." : std::move(dl_err));
+                }
+                br.seek(prim_start + total_prim_bytes);
+                has_vtx_color = (vtx_desc_mask_ & (1u << 11)) != 0;
+            } else {
+                // Full GameCube CP VCD + VAT vertex decoder.
+                const uint32_t va = cp_vat_a_[fmt];
+                const uint32_t vb = cp_vat_b_[fmt];
+                const uint32_t vc = cp_vat_c_[fmt];
+
+                const uint32_t pos_mode = (cp_vcd_lo_ >> 9) & 3u;
+                const uint32_t nrm_mode = (cp_vcd_lo_ >> 11) & 3u;
+                const uint32_t clr0_mode = (cp_vcd_lo_ >> 13) & 3u;
+                const uint32_t clr1_mode = (cp_vcd_lo_ >> 15) & 3u;
+                has_vtx_color = (clr0_mode != 0u);
+
+                const uint32_t pos_cnt = (va & 1u) ? 3u : 2u;
+                const uint32_t pos_type = (va >> 1) & 7u;
+                const uint32_t pos_frac = (va >> 4) & 31u;
+                const float pos_scale = (pos_type == 4u) ? 1.0f : std::ldexp(1.0f, -static_cast<int>(pos_frac));
+
+                const uint32_t nrm_is_nbt = (va >> 9) & 1u;
+                const uint32_t nrm_type = (va >> 10) & 7u;
+                const uint32_t nrm_nbt3 = (va >> 31) & 1u;
+                const float nrm_scale = (nrm_type == 1u) ? std::ldexp(1.0f, -6)
+                                      : (nrm_type == 3u) ? std::ldexp(1.0f, -14)
+                                                         : 1.0f;
+
+                const uint32_t clr0_type = (va >> 14) & 7u;
+                const uint32_t clr1_type = (va >> 18) & 7u;
+
+                uint32_t tex_mode[8]{};
+                uint32_t tex_cnt[8]{};
+                uint32_t tex_type[8]{};
+                float tex_scale[8]{};
+                for (uint32_t t = 0; t < 8u; ++t) {
+                    tex_mode[t] = (cp_vcd_hi_ >> (t * 2u)) & 3u;
+                    uint32_t cnt_bit = 0u, type_bits = 4u, frac_bits = 0u;
+                    switch (t) {
+                    case 0: cnt_bit = (va >> 21) & 1u; type_bits = (va >> 22) & 7u; frac_bits = (va >> 25) & 31u; break;
+                    case 1: cnt_bit = (vb >> 0) & 1u;  type_bits = (vb >> 1) & 7u;  frac_bits = (vb >> 4) & 31u;  break;
+                    case 2: cnt_bit = (vb >> 9) & 1u;  type_bits = (vb >> 10) & 7u; frac_bits = (vb >> 13) & 31u; break;
+                    case 3: cnt_bit = (vb >> 18) & 1u; type_bits = (vb >> 19) & 7u; frac_bits = (vb >> 22) & 31u; break;
+                    case 4: cnt_bit = (vb >> 27) & 1u; type_bits = (vb >> 28) & 7u; frac_bits = (vc >> 0) & 31u;  break;
+                    case 5: cnt_bit = (vc >> 5) & 1u;  type_bits = (vc >> 6) & 7u;  frac_bits = (vc >> 9) & 31u;  break;
+                    case 6: cnt_bit = (vc >> 14) & 1u; type_bits = (vc >> 15) & 7u; frac_bits = (vc >> 18) & 31u; break;
+                    case 7: cnt_bit = (vc >> 23) & 1u; type_bits = (vc >> 24) & 7u; frac_bits = (vc >> 27) & 31u; break;
+                    }
+                    tex_cnt[t] = cnt_bit ? 2u : 1u;
+                    tex_type[t] = type_bits;
+                    tex_scale[t] = (type_bits == 4u) ? 1.0f : std::ldexp(1.0f, -static_cast<int>(frac_bits));
+                }
+
+                auto read_comp = [&](uint32_t comp_type, float scale) -> float {
+                    switch (comp_type) {
+                    case 0u: return static_cast<float>(br.read_u8()) * scale;
+                    case 1u: return static_cast<float>(static_cast<int8_t>(br.read_u8())) * scale;
+                    case 2u: return static_cast<float>(br.read_be16()) * scale;
+                    case 3u: return static_cast<float>(static_cast<int16_t>(br.read_be16())) * scale;
+                    case 4u:
+                    default: {
+                        const uint32_t bits = br.read_be32();
+                        float f = 0.0f;
+                        std::memcpy(&f, &bits, sizeof(f));
+                        return f;
+                    }
+                    }
+                };
+
+                auto read_color = [&](uint32_t ctype) -> std::array<float, 4> {
+                    switch (ctype) {
+                    case 0u: { // RGB565
+                        const uint16_t c = br.read_be16();
+                        return {((c >> 11) & 31u) / 31.0f, ((c >> 5) & 63u) / 63.0f, (c & 31u) / 31.0f, 1.0f};
+                    }
+                    case 1u: { // RGB8
+                        const float r = br.read_u8() / 255.0f;
+                        const float g = br.read_u8() / 255.0f;
+                        const float b = br.read_u8() / 255.0f;
+                        return {r, g, b, 1.0f};
+                    }
+                    case 2u: { // RGBX8
+                        const float r = br.read_u8() / 255.0f;
+                        const float g = br.read_u8() / 255.0f;
+                        const float b = br.read_u8() / 255.0f;
+                        (void)br.read_u8();
+                        return {r, g, b, 1.0f};
+                    }
+                    case 3u: { // RGBA4
+                        const uint16_t c = br.read_be16();
+                        return {((c >> 12) & 15u) / 15.0f, ((c >> 8) & 15u) / 15.0f,
+                                ((c >> 4) & 15u) / 15.0f, (c & 15u) / 15.0f};
+                    }
+                    case 4u: { // RGBA6
+                        const uint32_t v = (static_cast<uint32_t>(br.read_u8()) << 16) |
+                                           (static_cast<uint32_t>(br.read_u8()) << 8) |
+                                           static_cast<uint32_t>(br.read_u8());
+                        return {((v >> 18) & 63u) / 63.0f, ((v >> 12) & 63u) / 63.0f,
+                                ((v >> 6) & 63u) / 63.0f, (v & 63u) / 63.0f};
+                    }
+                    case 5u: // RGBA8
+                    default: {
+                        const float r = br.read_u8() / 255.0f;
+                        const float g = br.read_u8() / 255.0f;
+                        const float b = br.read_u8() / 255.0f;
+                        const float a = br.read_u8() / 255.0f;
+                        return {r, g, b, a};
+                    }
+                    }
+                };
+
+                tmp_v.reserve(vcount);
+                for (uint16_t vi = 0; vi < vcount; ++vi) {
+                    GxVertex v{};
+                    v.normal[0] = 0.0f; v.normal[1] = 1.0f; v.normal[2] = 0.0f;
+                    v.color[0] = 1.0f; v.color[1] = 1.0f; v.color[2] = 1.0f; v.color[3] = 1.0f;
+
+                    for (uint32_t m = 0; m <= 8u; ++m) {
+                        if ((cp_vcd_lo_ >> m) & 1u) {
+                            (void)br.read_u8();
+                        }
+                    }
+                    if (pos_mode == 1u) {
+                        v.pos[0] = read_comp(pos_type, pos_scale);
+                        v.pos[1] = read_comp(pos_type, pos_scale);
+                        v.pos[2] = (pos_cnt == 3u) ? read_comp(pos_type, pos_scale) : 0.0f;
+                    } else if (pos_mode == 2u) {
+                        br.skip(1);
+                    } else if (pos_mode == 3u) {
+                        br.skip(2);
+                    }
+
+                    if (nrm_mode == 1u) {
+                        v.normal[0] = read_comp(nrm_type, nrm_scale);
+                        v.normal[1] = read_comp(nrm_type, nrm_scale);
+                        v.normal[2] = read_comp(nrm_type, nrm_scale);
+                        if (nrm_is_nbt) {
+                            for (int k = 0; k < 6; ++k) (void)read_comp(nrm_type, nrm_scale);
+                        }
+                    } else if (nrm_mode == 2u) {
+                        br.skip((nrm_is_nbt && nrm_nbt3) ? 3 : 1);
+                    } else if (nrm_mode == 3u) {
+                        br.skip((nrm_is_nbt && nrm_nbt3) ? 6 : 2);
+                    }
+
+                    if (clr0_mode == 1u) {
+                        const auto c = read_color(clr0_type);
+                        v.color[0] = c[0]; v.color[1] = c[1]; v.color[2] = c[2]; v.color[3] = c[3];
+                    } else if (clr0_mode == 2u) {
+                        br.skip(1);
+                    } else if (clr0_mode == 3u) {
+                        br.skip(2);
+                    }
+
+                    if (clr1_mode == 1u) {
+                        (void)read_color(clr1_type);
+                    } else if (clr1_mode == 2u) {
+                        br.skip(1);
+                    } else if (clr1_mode == 3u) {
+                        br.skip(2);
+                    }
+
+                    for (uint32_t t = 0; t < 8u; ++t) {
+                        if (tex_mode[t] == 1u) {
+                            const float u = read_comp(tex_type[t], tex_scale[t]);
+                            const float w = (tex_cnt[t] == 2u) ? read_comp(tex_type[t], tex_scale[t]) : 0.0f;
+                            if (t == 0u) { v.uv0[0] = u; v.uv0[1] = w; }
+                            else if (t == 1u) { v.uv1[0] = u; v.uv1[1] = w; }
+                        } else if (tex_mode[t] == 2u) {
+                            br.skip(1);
+                        } else if (tex_mode[t] == 3u) {
+                            br.skip(2);
+                        }
+                    }
+
+                    if (!br.ok()) {
+                        return fail("Truncated GX FIFO draw packet.");
+                    }
+                    tmp_v.push_back(v);
+                }
+
+                if (prim == 0x90u) { // TRIANGLES
+                    for (uint32_t i = 0; i + 2 < vcount; i += 3) {
+                        tmp_i.push_back(i);
+                        tmp_i.push_back(i + 1);
+                        tmp_i.push_back(i + 2);
+                    }
+                } else if (prim == 0x98u) { // TRIANGLESTRIP
+                    for (uint32_t i = 2; i < vcount; ++i) {
+                        if ((i & 1u) == 0u) {
+                            tmp_i.push_back(i - 2);
+                            tmp_i.push_back(i - 1);
+                            tmp_i.push_back(i);
+                        } else {
+                            tmp_i.push_back(i - 1);
+                            tmp_i.push_back(i - 2);
+                            tmp_i.push_back(i);
+                        }
+                    }
+                } else if (prim == 0xA0u) { // TRIANGLEFAN
+                    for (uint32_t i = 2; i < vcount; ++i) {
+                        tmp_i.push_back(0);
+                        tmp_i.push_back(i - 1);
+                        tmp_i.push_back(i);
+                    }
+                } else if (prim == 0x80u) { // QUADS
+                    for (uint32_t i = 0; i + 3 < vcount; i += 4) {
+                        tmp_i.push_back(i);
+                        tmp_i.push_back(i + 1);
+                        tmp_i.push_back(i + 2);
+                        tmp_i.push_back(i);
+                        tmp_i.push_back(i + 2);
+                        tmp_i.push_back(i + 3);
+                    }
+                }
             }
-            br.seek(prim_start + total_prim_bytes);
 
             if (!tmp_i.empty()) {
                 const uint32_t vbase = static_cast<uint32_t>(active_.vertices.size());
@@ -1175,14 +1406,10 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                 for (uint32_t idx : tmp_i) {
                     active_.indices.push_back(vbase + idx);
                 }
-                emit_draw(ibase, static_cast<uint32_t>(tmp_i.size()),
-                          (vtx_desc_mask_ & (1u << 11)) != 0, false);
+                emit_draw(ibase, static_cast<uint32_t>(tmp_i.size()), has_vtx_color, false);
             }
         } else {
-            if (error_out) {
-                *error_out = "Unsupported GX FIFO opcode: 0x" + std::to_string(cmd);
-            }
-            return false;
+            return fail("Unsupported GX FIFO opcode: 0x" + std::to_string(cmd));
         }
     }
     return true;
@@ -1196,6 +1423,16 @@ uint64_t GxStateProcessor::frames_ended() const {
 size_t GxStateProcessor::last_fifo_bytes() const {
     std::lock_guard lock(mu_);
     return last_fifo_bytes_;
+}
+
+uint64_t GxStateProcessor::fifo_error_count() const {
+    std::lock_guard lock(mu_);
+    return fifo_error_count_;
+}
+
+std::string GxStateProcessor::last_fifo_error() const {
+    std::lock_guard lock(mu_);
+    return last_fifo_error_;
 }
 
 GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {

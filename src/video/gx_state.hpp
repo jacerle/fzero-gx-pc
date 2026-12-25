@@ -297,6 +297,8 @@ public:
     GxFrameCommands build_interpolated_frame(float alpha) const;
     uint64_t frames_ended() const;
     size_t last_fifo_bytes() const;
+    uint64_t fifo_error_count() const;
+    std::string last_fifo_error() const;
 
     // Decoded hardware-state snapshot (for unit tests and renderer inspection).
     struct DecodedState {
@@ -385,6 +387,8 @@ private:
     std::vector<uint8_t> fifo_staging_;
     size_t last_fifo_bytes_{0};
     uint64_t frames_ended_{0};
+    uint64_t fifo_error_count_{0};
+    std::string last_fifo_error_;
 
     GxFrameCommands active_{};
     GxFrameCommands completed_{};

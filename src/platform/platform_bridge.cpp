@@ -314,7 +314,9 @@ void fzgx_gx_submit_display_list(const void* data, uint32_t size) {
     gx.submit_fifo_bytes(std::span<const uint8_t>(static_cast<const uint8_t*>(data), size), nullptr);
 }
 void fzgx_gx_bind_texture(uint32_t tex_map, int32_t tex_id) {
-    fzgx::global_gx_state().bind_texture(tex_map, tex_id);
+    auto& gx = fzgx::global_gx_state();
+    gx.flush_fifo_commands();
+    gx.bind_texture(tex_map, tex_id);
 }
 void fzgx_gx_register_texture(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt) {
     fzgx::global_gx_state().register_texture(tex_id, data, width, height, gx_fmt);

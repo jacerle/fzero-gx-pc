@@ -14,9 +14,9 @@ namespace fzgx {
 namespace {
 
 constexpr uint32_t kMaxMaterialDescriptors = 2048;
-constexpr uint32_t kMaxLiveMaterialDescriptors = 512;
-constexpr VkDeviceSize kDynVboBytes = 4u * 1024u * 1024u;
-constexpr VkDeviceSize kDynIboBytes = 2u * 1024u * 1024u;
+constexpr uint32_t kMaxLiveMaterialDescriptors = 8192;
+constexpr VkDeviceSize kDynVboBytes = 16u * 1024u * 1024u;
+constexpr VkDeviceSize kDynIboBytes = 4u * 1024u * 1024u;
 
 struct alignas(16) GxCameraUboGpu {
     float mvp[16];
@@ -621,7 +621,9 @@ VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
 
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = use_wire ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
-    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    // GameCube GX front faces are clockwise in screen space; our Vulkan projection flips Y so
+    // framebuffer coordinates (+X right, +Y down) preserve clockwise front-face winding.
+    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
     rs.lineWidth = 1.0f;
     switch (cull) {
     case GxCullMode::Back: rs.cullMode = VK_CULL_MODE_BACK_BIT; break;

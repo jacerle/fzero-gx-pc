@@ -668,16 +668,16 @@ void test_u8_arc_parser() {
 void test_gx_texture_decoders() {
     std::vector<uint8_t> out;
 
-    // 1. I4 (8x8 tile = 32 bytes): nibble 0xF -> 255, nibble 0x0 -> 0
+    // 1. I4 (8x8 tile = 32 bytes): GameCube GX expands I -> (I, I, I, I)
     std::vector<uint8_t> i4(32, 0xF0);
     assert(fzgx::decode_gx_texture(i4, 4, 4, fzgx::GxTexFmt::I4, out));
     assert(out[0] == 255 && out[3] == 255);
-    assert(out[4] == 0 && out[7] == 255);
+    assert(out[4] == 0 && out[7] == 0);
 
-    // 2. I8 (8x4 tile = 32 bytes)
+    // 2. I8 (8x4 tile = 32 bytes): GameCube GX expands I -> (I, I, I, I)
     std::vector<uint8_t> i8(32, 0x7A);
     assert(fzgx::decode_gx_texture(i8, 4, 4, fzgx::GxTexFmt::I8, out));
-    assert(out[0] == 0x7A && out[1] == 0x7A && out[3] == 255);
+    assert(out[0] == 0x7A && out[1] == 0x7A && out[3] == 0x7A);
 
     // 3. IA4 (8x4 tile = 32 bytes): high nibble A=0xA->0xAA, low nibble I=0x3->0x33
     std::vector<uint8_t> ia4(32, 0xA3);
@@ -1067,6 +1067,72 @@ void test_gx_host_and_state_decoding() {
         assert(std::fabs(st.tev.fog_color[0] - (0x11 / 255.0f)) < 1e-3f);
         assert(st.copy_clear_z == 0x00123456u);
         assert(std::fabs(st.copy_clear_rgba[0] - (0x05 / 255.0f)) < 1e-3f);
+    }
+
+    // 3. CP VCD + VAT 2D S16 quad decoding, BP 0x94 display-list texture bind, and FIFO error counter
+    {
+        fzgx::GxStateProcessor gx;
+        gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+        std::vector<uint8_t> fifo;
+        auto push_cp = [&](uint8_t reg, uint32_t val) {
+            fifo.push_back(0x08u);
+            fifo.push_back(reg);
+            fifo.push_back(static_cast<uint8_t>((val >> 24) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        auto push_bp = [&](uint32_t val) {
+            fifo.push_back(0x61u);
+            fifo.push_back(static_cast<uint8_t>((val >> 24) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            fifo.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        // VCD: POS=DIRECT (bit 9), TEX0=DIRECT (vcd_hi bit 0)
+        push_cp(0x50u, (1u << 9));
+        push_cp(0x60u, 1u);
+        // VAT0: POS = XY (0), S16 (3), frac=1; TEX0 = ST (1), U16 (2), frac=8
+        const uint32_t vat_a0 = (0u << 0) | (3u << 1) | (1u << 4) | (1u << 21) | (2u << 22) | (8u << 25);
+        push_cp(0x70u, vat_a0);
+        // BP SETIMAGE3_0 (0x94) -> handle 42
+        push_bp((0x94u << 24) | 42u);
+        // GX_QUADS (0x80) | VTXFMT0 (0), 4 vertices: each 2*int16 pos + 2*uint16 uv
+        fifo.push_back(0x80u);
+        fifo.push_back(0x00u);
+        fifo.push_back(0x04u);
+        const int16_t pts[4][2] = {{20, 40}, {220, 40}, {220, 140}, {20, 140}};
+        const uint16_t uvs[4][2] = {{0, 0}, {256, 0}, {256, 256}, {0, 256}};
+        for (int i = 0; i < 4; ++i) {
+            fifo.push_back(static_cast<uint8_t>((pts[i][0] >> 8) & 0xFF));
+            fifo.push_back(static_cast<uint8_t>(pts[i][0] & 0xFF));
+            fifo.push_back(static_cast<uint8_t>((pts[i][1] >> 8) & 0xFF));
+            fifo.push_back(static_cast<uint8_t>(pts[i][1] & 0xFF));
+            fifo.push_back(static_cast<uint8_t>((uvs[i][0] >> 8) & 0xFF));
+            fifo.push_back(static_cast<uint8_t>(uvs[i][0] & 0xFF));
+            fifo.push_back(static_cast<uint8_t>((uvs[i][1] >> 8) & 0xFF));
+            fifo.push_back(static_cast<uint8_t>(uvs[i][1] & 0xFF));
+        }
+        std::string err;
+        assert(gx.submit_fifo_bytes(fifo, &err));
+        gx.end_frame();
+        assert(gx.fifo_error_count() == 0u);
+        const auto& fr = gx.completed_frame();
+        assert(fr.items.size() == 1u);
+        assert(fr.items[0].draw.tex_ids[0] == 42);
+        assert(fr.vertices.size() == 4u);
+        // frac=1 halves 20 -> 10.0, 40 -> 20.0; uv frac=8 divides 256 -> 1.0
+        assert(std::fabs(fr.vertices[0].pos[0] - 10.0f) < 1e-4f);
+        assert(std::fabs(fr.vertices[0].pos[1] - 20.0f) < 1e-4f);
+        assert(std::fabs(fr.vertices[0].pos[2] - 0.0f) < 1e-4f);
+        assert(std::fabs(fr.vertices[2].uv0[0] - 1.0f) < 1e-4f);
+        assert(std::fabs(fr.vertices[2].uv0[1] - 1.0f) < 1e-4f);
+
+        // Malformed opcode increments fifo_error_count()
+        const uint8_t bad_fifo[] = {0x40u};
+        assert(!gx.submit_fifo_bytes(bad_fifo, &err));
+        assert(gx.fifo_error_count() == 1u);
+        assert(!gx.last_fifo_error().empty());
     }
 }
 

@@ -8,7 +8,19 @@
  
  #if VERSION == VERSION_PAL
  /* The PAL build waits for the write-gather pipe to drain around FIFO work. */
-@@ -1003,6 +1004,7 @@ void av_disp_init_model_archive(AvModelArchive *archive, AvModelFile *file, AvTe
+@@ -453,9 +454,8 @@ asm void av_disp_call_display_list(void *list, u32 size) {
+ #else
+ /* GX_CALL_DISPLAY_LIST. The command holds a 32-bit address: a port replaces this call. */
+ void av_disp_call_display_list(void *list, u32 size) {
+-    GX_WRITE_U8(0x40);
+-    GX_WRITE_U32((u32)(uintptr_t)list);
+-    GX_WRITE_U32(size);
++    extern void GXCallDisplayList(void *list, u32 nbytes);
++    GXCallDisplayList(list, size);
+ }
+ #endif
+ 
+@@ -1003,6 +1003,7 @@ void av_disp_init_model_archive(AvModelArchive *archive, AvModelFile *file, AvTe
      u32 i;
      u8 *objects;
  

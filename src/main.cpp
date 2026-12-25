@@ -220,6 +220,7 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
                       << " gx_draws=" << gx_frame.items.size()
                       << " gx_verts=" << gx_frame.vertices.size()
                       << " gx_fifo=" << global_gx_state().last_fifo_bytes()
+                      << " gx_errs=" << global_gx_state().fifo_error_count()
                       << " pcm=" << ast.game_pcm_nonzero_frames << "/" << ast.game_pcm_total_frames
                       << " peak=" << ast.game_pcm_peak << "\n" << std::flush;
             last_mode = cur_mode;
@@ -228,7 +229,8 @@ int run_headless_boot(const char* rom_path_override, int max_frames, bool auto_a
         if (max_frames > 0 && frames >= max_frames) {
             const auto ast = audio.status();
             std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!"
-                      << " (audio pcm_nonzero=" << ast.game_pcm_nonzero_frames
+                      << " (gx_fifo_errs=" << global_gx_state().fifo_error_count()
+                      << ", audio pcm_nonzero=" << ast.game_pcm_nonzero_frames
                       << "/" << ast.game_pcm_total_frames
                       << ", peak=" << ast.game_pcm_peak << ")\n" << std::flush;
             std::exit(0);

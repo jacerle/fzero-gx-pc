@@ -634,6 +634,9 @@ void GXInitTexObj(GXTexObj *obj, void *image_ptr, u16 width, u16 height, GXTexFm
 
     handle_id = tex_handle_intern(image_ptr);
     SET_REG_FIELD(t->image3, 21, 0, handle_id);
+    if (handle_id > 0u && image_ptr != NULL && width > 0u && height > 0u) {
+        fzgx_gx_register_texture((int32_t)handle_id, image_ptr, width, height, (u32)format & 0xFu);
+    }
 
     switch ((u32)format & 0xFu) {
     case GX_TF_I4:
@@ -722,6 +725,12 @@ void GXInitTexObjData(GXTexObj *obj, void *image_ptr) {
     HostGXTexObjInt *t = (HostGXTexObjInt *)obj;
     u32 handle_id = tex_handle_intern(image_ptr);
     SET_REG_FIELD(t->image3, 21, 0, handle_id);
+    if (handle_id > 0u && image_ptr != NULL) {
+        u32 w = (t->image0 & 0x3FFu) + 1u;
+        u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
+        u32 fmt = (t->image0 >> 20) & 0xFu;
+        fzgx_gx_register_texture((int32_t)handle_id, image_ptr, w, h, fmt);
+    }
 }
 
 void GXGetTexObjAll(const GXTexObjAllView *data, u32 *out_image, u16 *out_width, u16 *out_height,

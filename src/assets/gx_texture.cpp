@@ -175,8 +175,9 @@ bool decode_gx_texture(std::span<const uint8_t> src,
                         const uint8_t byte = src[pos++];
                         const uint8_t i0 = static_cast<uint8_t>((byte >> 4) * 0x11u);
                         const uint8_t i1 = static_cast<uint8_t>((byte & 0xFu) * 0x11u);
-                        put_px(out_rgba8, width, height, tx + x, ty + y, i0, i0, i0, 255);
-                        put_px(out_rgba8, width, height, tx + x + 1, ty + y, i1, i1, i1, 255);
+                        // GameCube GX_TF_I4 replicates intensity across RGBA: (I, I, I, I).
+                        put_px(out_rgba8, width, height, tx + x, ty + y, i0, i0, i0, i0);
+                        put_px(out_rgba8, width, height, tx + x + 1, ty + y, i1, i1, i1, i1);
                     }
                 }
             }
@@ -192,7 +193,8 @@ bool decode_gx_texture(std::span<const uint8_t> src,
                 for (uint32_t y = 0; y < 4; ++y) {
                     for (uint32_t x = 0; x < 8; ++x) {
                         const uint8_t v = src[pos++];
-                        put_px(out_rgba8, width, height, tx + x, ty + y, v, v, v, 255);
+                        // GameCube GX_TF_I8 replicates intensity across RGBA: (I, I, I, I).
+                        put_px(out_rgba8, width, height, tx + x, ty + y, v, v, v, v);
                     }
                 }
             }

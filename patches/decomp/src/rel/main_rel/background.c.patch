@@ -8,7 +8,17 @@
  #include "game/light.h"
  #include "game/hud_source.h"
  #include "psvec_set_xyz.h"
-@@ -2300,6 +2301,7 @@
+@@ -1259,7 +1260,8 @@
+     for (; j < list->count; j++, entry++) {
+         frame = &entry->frame[current_background.view];
+         if (*frame >= 0) {
+-            owner->motion.frame = (f32)entry->lo + (*frame % (entry->hi - entry->lo));
++            s32 span = entry->hi - entry->lo; /* fzgx-pc: PPC divw returns 0 when hi == lo; x86 idiv traps SIGFPE */
++            owner->motion.frame = (f32)entry->lo + (span > 0 ? (*frame % span) : 0);
+             skl_update(owner);
+             found = 1;
+             break;
+@@ -2300,6 +2302,7 @@
                              skl[j] = alloc_from_heap(__OSCurrHeap, skl_size, "background.c", 0x8F5);
                              load_read(&info, skl[j], skl_size, 0);
                              load_close(&info);
@@ -16,7 +26,7 @@
                          }
                      }
                      if (skl[j] != NULL) {
-@@ -2317,6 +2319,7 @@
+@@ -2317,6 +2320,7 @@
                              mta[j] = alloc_from_heap(__OSCurrHeap, mta_size, "background.c", 0x907);
                              load_read(&info, mta[j], mta_size, 0);
                              load_close(&info);
@@ -24,7 +34,7 @@
                          }
                      }
                      if (mta[j] != NULL) {
-@@ -2341,7 +2344,7 @@
+@@ -2341,7 +2345,7 @@
  
      for (i = 0; i < 5; i++) {
          if (background_motions != 0 && first != 0 && *first != 0) {

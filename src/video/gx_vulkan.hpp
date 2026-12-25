@@ -62,7 +62,7 @@ struct GxViewerState {
 class GxVulkanBackend {
 public:
     static constexpr uint32_t kFramesInFlight = 2;
-    static constexpr uint32_t kMaxDrawsPerFrame = 2048;
+    static constexpr uint32_t kMaxDrawsPerFrame = 16384;
 
     GxVulkanBackend() = default;
     ~GxVulkanBackend();
