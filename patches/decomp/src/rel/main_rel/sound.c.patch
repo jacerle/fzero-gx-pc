@@ -1,0 +1,26 @@
+--- a/src/rel/main_rel/sound.c
++++ b/src/rel/main_rel/sound.c
+@@ -1470,15 +1470,22 @@
+ /* Waits for the callback to clear the flag; after 100 ms, clears it, sets 0x6EAA5 and calls sound_system_restart. */
+ static inline void sound_wait_callback(void) {
++#if defined(__x86_64__) || defined(__aarch64__) || defined(_WIN64)
++    /* fzgx-pc: AX frame callbacks run synchronously on the main thread; invoke once instead of spinning 100 ms into sound_system_restart(). */
++    sound_callback_wait_flag = 1;
++    sound_ax_frame_callback();
++    sound_callback_wait_flag = 0;
++#else
+     sound_callback_wait_tick = OSGetTick();
+     sound_callback_wait_flag = 1;
+     while (sound_callback_wait_flag != 0) {
+         if (OSGetTick() - sound_callback_wait_tick >= OS_TIMER_CLOCK / 1000 * 100) {
+             sound_callback_wait_flag = 0;
+ #if VERSION != VERSION_JPN
+             sound_is_disabled = 1;
+ #endif
+             sound_system_restart();
+         }
+     }
++#endif
+ }
+ 
+ void sound_system_shutdown(void) {

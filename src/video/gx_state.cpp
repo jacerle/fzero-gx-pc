@@ -436,7 +436,34 @@ void GxStateProcessor::reset_state() {
                0.0f, 1.0f, 0.0f, 0.0f,
                0.0f, 0.0f, 1.0f, 0.0f};
     }
+    xf_mtx_mem_.fill(0.0f);
+    xf_dual_mtx_mem_.fill(0.0f);
+    // Initialize every 3x4 matrix slot in XF memory (PNMTX0..9, TEXMTX0..9, GX_IDENTITY=60) and dual memory to identity.
+    for (uint32_t slot = 0; slot < 21u; ++slot) {
+        const uint32_t base = slot * 12u;
+        if (base + 12u <= xf_mtx_mem_.size()) {
+            xf_mtx_mem_[base + 0u] = 1.0f;
+            xf_mtx_mem_[base + 5u] = 1.0f;
+            xf_mtx_mem_[base + 10u] = 1.0f;
+        }
+        if (base + 12u <= xf_dual_mtx_mem_.size()) {
+            xf_dual_mtx_mem_[base + 0u] = 1.0f;
+            xf_dual_mtx_mem_[base + 5u] = 1.0f;
+            xf_dual_mtx_mem_[base + 10u] = 1.0f;
+        }
+    }
+    // GX_PTIDENTITY (dual_mtx = 61 -> offset 244)
+    xf_dual_mtx_mem_[61u * 4u + 0u] = 1.0f;
+    xf_dual_mtx_mem_[61u * 4u + 5u] = 1.0f;
+    xf_dual_mtx_mem_[61u * 4u + 10u] = 1.0f;
     current_mtx_ = 0;
+    // Default MATIDX_A/B: PNMTX0 (0), TEX0..7 -> GX_IDENTITY (60)
+    mat_idx_a_ = (60u << 6) | (60u << 12) | (60u << 18) | (60u << 24);
+    mat_idx_b_ = 60u | (60u << 6) | (60u << 12) | (60u << 18);
+    num_tex_gens_ = 0;
+    xf_dual_tex_enable_ = false;
+    xf_tex_gen_.fill(0u);
+    xf_dual_tex_.fill(61u); // GX_PTIDENTITY
     proj_mtx_ = gx_make_perspective_mtx(50.0f, 4.0f / 3.0f, 0.2f, 2000.0f);
     xf_proj_params_ = {proj_mtx_[0], proj_mtx_[2], proj_mtx_[5], proj_mtx_[6], proj_mtx_[10], proj_mtx_[11]};
     is_ortho_ = false;
@@ -741,6 +768,34 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     d.is_ortho = is_ortho_;
 
     active_.max_tev_stages = std::max(active_.max_tev_stages, tev_.num_stages);
+    // Coalesce consecutive draws that share identical state and contiguous indices
+    // (GMA display lists often emit dozens of tiny triangle strips per material).
+    if (!active_.items.empty() && active_.items.back().type == GxCommandItem::Type::Draw) {
+        auto& prev = active_.items.back().draw;
+        if (prev.first_index + prev.index_count == d.first_index &&
+            prev.cull == d.cull &&
+            prev.blend == d.blend &&
+            prev.depth_test == d.depth_test &&
+            prev.depth_write == d.depth_write &&
+            prev.depth_func == d.depth_func &&
+            prev.has_viewport == d.has_viewport &&
+            prev.has_scissor == d.has_scissor &&
+            prev.has_vertex_color == d.has_vertex_color &&
+            prev.env_map_uv1 == d.env_map_uv1 &&
+            prev.is_ortho == d.is_ortho &&
+            prev.tex_ids == d.tex_ids &&
+            prev.scissor == d.scissor &&
+            prev.viewport == d.viewport &&
+            prev.mvp == d.mvp &&
+            prev.modelview == d.modelview &&
+            prev.mat_color == d.mat_color &&
+            prev.ambient_color == d.ambient_color &&
+            std::memcmp(&prev.blend_state, &d.blend_state, sizeof(GxBlendState)) == 0 &&
+            std::memcmp(&prev.tev, &d.tev, sizeof(GxTevConfig)) == 0) {
+            prev.index_count += d.index_count;
+            return;
+        }
+    }
     active_.items.push_back(std::move(item));
 }
 
@@ -921,10 +976,13 @@ void GxStateProcessor::apply_cp_register(uint8_t cp_reg, uint32_t val) {
     const uint8_t group = cp_reg & 0xF0u;
     const uint8_t idx = cp_reg & 0x0Fu;
     if (group == 0x30u) { // GX_CP_REG_MTXIDXA
+        mat_idx_a_ = val;
         const uint32_t slot = (val & 0x3Fu) / 3u;
         if (slot < pos_mtx_.size()) {
             current_mtx_ = slot;
         }
+    } else if (group == 0x40u) { // GX_CP_REG_MTXIDXB
+        mat_idx_b_ = val;
     } else if (group == 0x50u) { // GX_CP_REG_VCD_LO
         cp_vcd_lo_ = val;
         rebuild_vtx_desc_mask();
@@ -1121,10 +1179,14 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
         return f;
     };
 
-    if (addr < 120u) { // XF Position Matrix Memory (10 slots x 12 floats)
-        const uint32_t slot = addr / 12u;
-        const uint32_t elem = addr % 12u;
-        pos_mtx_[slot][elem] = bits_to_f32(val);
+    if (addr < 256u) { // XF Matrix Memory (PNMTX0..9 at 0..119, TEXMTX0..9 + IDENTITY at 120..255)
+        const float f = bits_to_f32(val);
+        xf_mtx_mem_[addr] = f;
+        if (addr < 120u) {
+            pos_mtx_[addr / 12u][addr % 12u] = f;
+        }
+    } else if (addr >= 0x0500u && addr < 0x0600u) { // XF Dual / Post-Transform Texture Matrix Memory
+        xf_dual_mtx_mem_[addr - 0x0500u] = bits_to_f32(val);
     } else if (addr == 0x100Au) { // AMBIENT0
         ambient_color_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
         ambient_color_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
@@ -1138,11 +1200,16 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
     } else if (addr == 0x100Eu) { // COLOR0CNTRL
         chan0_mat_src_vtx_ = (val & 1u) != 0;
         tev_.enable_lighting = ((val >> 1) & 1u) != 0;
+    } else if (addr == 0x1012u) { // DUALTEXTRANS
+        xf_dual_tex_enable_ = (val & 1u) != 0u;
     } else if (addr == 0x1018u) { // MATRIXINDEX0
+        mat_idx_a_ = val;
         const uint32_t slot = (val & 0x3Fu) / 3u;
         if (slot < pos_mtx_.size()) {
             current_mtx_ = slot;
         }
+    } else if (addr == 0x1019u) { // MATRIXINDEX1
+        mat_idx_b_ = val;
     } else if (addr >= 0x101Au && addr <= 0x101Fu) { // SCALEX..OFFSETZ (Viewport)
         xf_viewport_raw_[addr - 0x101Au] = bits_to_f32(val);
         if (addr == 0x101Fu) {
@@ -1166,7 +1233,104 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
     } else if (addr == 0x1026u) { // PROJECTORTHO
         is_ortho_ = (val != 0u);
         rebuild_proj_from_xf();
+    } else if (addr == 0x103Fu) { // NUMTEX
+        num_tex_gens_ = val & 0xFu;
+    } else if (addr >= 0x1040u && addr <= 0x1047u) { // TEX0..7
+        xf_tex_gen_[addr - 0x1040u] = val;
+    } else if (addr >= 0x1050u && addr <= 0x1057u) { // DUALTEX0..7
+        xf_dual_tex_[addr - 0x1050u] = val;
     }
+}
+
+std::array<float, 2> GxStateProcessor::eval_tex_coord(uint32_t coord_idx,
+                                                      const float pos[3],
+                                                      const float nrm[3],
+                                                      const std::array<std::array<float, 2>, 8>& raw_uvs,
+                                                      const std::array<uint8_t, 8>& vtx_tex_mtx,
+                                                      uint8_t vtx_tex_mtx_mask) const {
+    if (coord_idx >= 8u) {
+        return {0.0f, 0.0f};
+    }
+    const uint32_t reg = xf_tex_gen_[coord_idx];
+    if (num_tex_gens_ == 0u || reg == 0u) {
+        return raw_uvs[coord_idx];
+    }
+
+    const uint32_t proj = (reg >> 1) & 1u;       // 0 = 2x4 (ST), 1 = 3x4 (STQ)
+    const uint32_t inputform = (reg >> 2) & 1u;  // 0 = AB11, 1 = ABC1
+    const uint32_t texgentype = (reg >> 4) & 7u; // 0 = regular mtx
+    const uint32_t sourcerow = (reg >> 7) & 0x1Fu;
+
+    if (texgentype != 0u) {
+        return raw_uvs[coord_idx];
+    }
+
+    float ix = 0.0f, iy = 0.0f, iz = 1.0f, iw = 1.0f;
+    if (sourcerow == 0u) { // GX_TG_POS
+        ix = pos[0]; iy = pos[1]; iz = pos[2]; iw = 1.0f;
+    } else if (sourcerow == 1u) { // GX_TG_NRM
+        ix = nrm[0]; iy = nrm[1]; iz = nrm[2]; iw = 1.0f;
+    } else if (sourcerow >= 5u && sourcerow <= 12u) { // GX_TG_TEX0..7
+        const uint32_t src_t = sourcerow - 5u;
+        ix = raw_uvs[src_t][0];
+        iy = raw_uvs[src_t][1];
+        iz = (inputform == 0u) ? 1.0f : 0.0f;
+        iw = 1.0f;
+    } else {
+        return raw_uvs[coord_idx];
+    }
+
+    uint32_t mtx_id = 60u;
+    if ((vtx_tex_mtx_mask & (1u << coord_idx)) != 0u) {
+        mtx_id = vtx_tex_mtx[coord_idx] & 0x3Fu;
+    } else if (coord_idx < 4u) {
+        mtx_id = (mat_idx_a_ >> (6u + coord_idx * 6u)) & 0x3Fu;
+    } else {
+        mtx_id = (mat_idx_b_ >> ((coord_idx - 4u) * 6u)) & 0x3Fu;
+    }
+
+    float ox = ix, oy = iy, oz = iz;
+    if (mtx_id != 60u) {
+        const uint32_t base = mtx_id * 4u;
+        if (proj != 0u && base + 12u <= xf_mtx_mem_.size()) {
+            const float* m = &xf_mtx_mem_[base];
+            ox = m[0] * ix + m[1] * iy + m[2] * iz + m[3] * iw;
+            oy = m[4] * ix + m[5] * iy + m[6] * iz + m[7] * iw;
+            oz = m[8] * ix + m[9] * iy + m[10] * iz + m[11] * iw;
+        } else if (base + 8u <= xf_mtx_mem_.size()) {
+            const float* m = &xf_mtx_mem_[base];
+            ox = m[0] * ix + m[1] * iy + m[2] * iz + m[3] * iw;
+            oy = m[4] * ix + m[5] * iy + m[6] * iz + m[7] * iw;
+            oz = 1.0f;
+        }
+    } else if (proj == 0u) {
+        oz = 1.0f;
+    }
+
+    bool do_div = (proj != 0u);
+    if (xf_dual_tex_enable_) {
+        const uint32_t dual_reg = xf_dual_tex_[coord_idx];
+        const uint32_t dual_idx = dual_reg & 0x3Fu;
+        if ((dual_reg & 0x100u) != 0u) {
+            const float len = std::sqrt(ox * ox + oy * oy + oz * oz);
+            if (len > 1e-6f) {
+                ox /= len; oy /= len; oz /= len;
+            }
+        }
+        if (dual_idx != 61u && dual_idx * 4u + 12u <= xf_dual_mtx_mem_.size()) {
+            const float* dm = &xf_dual_mtx_mem_[dual_idx * 4u];
+            const float dx = dm[0] * ox + dm[1] * oy + dm[2] * oz + dm[3];
+            const float dy = dm[4] * ox + dm[5] * oy + dm[6] * oz + dm[7];
+            const float dz = dm[8] * ox + dm[9] * oy + dm[10] * oz + dm[11];
+            ox = dx; oy = dy; oz = dz;
+            do_div = true;
+        }
+    }
+
+    if (do_div && std::fabs(oz) > 1e-6f) {
+        return {ox / oz, oy / oz};
+    }
+    return {ox, oy};
 }
 
 bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::string* error_out) {
@@ -1372,6 +1536,8 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                     v.color[0] = 1.0f; v.color[1] = 1.0f; v.color[2] = 1.0f; v.color[3] = 1.0f;
 
                     uint32_t vtx_mtx_slot = current_mtx_;
+                    std::array<uint8_t, 8> vtx_tex_mtx{};
+                    uint8_t vtx_tex_mtx_mask = 0u;
                     for (uint32_t m = 0; m <= 8u; ++m) {
                         if ((cp_vcd_lo_ >> m) & 1u) {
                             const uint8_t idx = br.read_u8();
@@ -1380,6 +1546,9 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                                 if (slot < pos_mtx_.size()) {
                                     vtx_mtx_slot = slot;
                                 }
+                            } else {
+                                vtx_tex_mtx[m - 1u] = idx;
+                                vtx_tex_mtx_mask |= static_cast<uint8_t>(1u << (m - 1u));
                             }
                         }
                     }
@@ -1435,18 +1604,21 @@ bool GxStateProcessor::submit_fifo_bytes(std::span<const uint8_t> bytes, std::st
                         br.skip(2);
                     }
 
+                    std::array<std::array<float, 2>, 8> raw_uvs{};
                     for (uint32_t t = 0; t < 8u; ++t) {
                         if (tex_mode[t] == 1u) {
-                            const float u = read_comp(tex_type[t], tex_scale[t]);
-                            const float w = (tex_cnt[t] == 2u) ? read_comp(tex_type[t], tex_scale[t]) : 0.0f;
-                            if (t == 0u) { v.uv0[0] = u; v.uv0[1] = w; }
-                            else if (t == 1u) { v.uv1[0] = u; v.uv1[1] = w; }
+                            raw_uvs[t][0] = read_comp(tex_type[t], tex_scale[t]);
+                            raw_uvs[t][1] = (tex_cnt[t] == 2u) ? read_comp(tex_type[t], tex_scale[t]) : 0.0f;
                         } else if (tex_mode[t] == 2u) {
                             br.skip(1);
                         } else if (tex_mode[t] == 3u) {
                             br.skip(2);
                         }
                     }
+                    const auto uv0 = eval_tex_coord(0u, v.pos, v.normal, raw_uvs, vtx_tex_mtx, vtx_tex_mtx_mask);
+                    const auto uv1 = eval_tex_coord(1u, v.pos, v.normal, raw_uvs, vtx_tex_mtx, vtx_tex_mtx_mask);
+                    v.uv0[0] = uv0[0]; v.uv0[1] = uv0[1];
+                    v.uv1[0] = uv1[0]; v.uv1[1] = uv1[1];
 
                     if (!br.ok()) {
                         return fail("Truncated GX FIFO draw packet.");

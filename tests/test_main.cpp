@@ -1696,6 +1696,88 @@ void test_gx_initial_clear_and_pnmtxidx() {
     assert(std::fabs(f1.vertices[2].pos[0] - 4.0f) < 1e-4f && std::fabs(f1.vertices[2].pos[1] - 25.0f) < 1e-4f);
 }
 
+void test_gx_texmtx_texgen_and_draw_coalescing() {
+    fzgx::GxStateProcessor gx;
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+
+    std::vector<uint8_t> fifo;
+    auto push_be16 = [&](uint16_t v) {
+        fifo.push_back(static_cast<uint8_t>(v >> 8));
+        fifo.push_back(static_cast<uint8_t>(v & 0xFF));
+    };
+    auto push_be32 = [&](uint32_t v) {
+        fifo.push_back(static_cast<uint8_t>(v >> 24));
+        fifo.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+        fifo.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        fifo.push_back(static_cast<uint8_t>(v & 0xFF));
+    };
+    auto push_f32 = [&](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, 4);
+        push_be32(u);
+    };
+    auto push_xf = [&](uint16_t addr, const std::vector<uint32_t>& vals) {
+        fifo.push_back(0x10);
+        push_be16(static_cast<uint16_t>(vals.size() - 1));
+        push_be16(addr);
+        for (uint32_t v : vals) push_be32(v);
+    };
+    auto f32_bits = [](float f) -> uint32_t {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, 4);
+        return u;
+    };
+
+    // Load GX_TEXMTX0 (id=30, XF addr=120): horizontal mirror u' = 1 - u, v' = v (bg_common starter countdown)
+    push_xf(120, {
+        f32_bits(-1.0f), f32_bits(0.0f), f32_bits(0.0f), f32_bits(1.0f),
+        f32_bits(0.0f),  f32_bits(1.0f), f32_bits(0.0f), f32_bits(0.0f),
+        f32_bits(0.0f),  f32_bits(0.0f), f32_bits(1.0f), f32_bits(0.0f),
+    });
+    // Load GX_TEXMTX1 (id=33, XF addr=132): 2x4 mask transform u1 = 0.5*u0 + 0.25, v1 = 0.5*v0 + 0.1 (sprite_load_mask_stage)
+    push_xf(132, {
+        f32_bits(0.5f), f32_bits(0.0f), f32_bits(0.0f), f32_bits(0.25f),
+        f32_bits(0.0f), f32_bits(0.5f), f32_bits(0.0f), f32_bits(0.10f),
+    });
+    // NUMTEX = 2
+    push_xf(0x103F, {2u});
+    // TEX0 (0x1040): MTX2x4 (proj=0), AB11 (form=0), regular (type=0), sourcerow=5 (GX_TG_TEX0)
+    push_xf(0x1040, {5u << 7});
+    // TEX1 (0x1041): MTX2x4 (proj=0), AB11 (form=0), regular (type=0), sourcerow=5 (GX_TG_TEX0)
+    push_xf(0x1041, {5u << 7});
+    // MATIDX_A (0x1018): PNMTX0=0, TEX0=30 (GX_TEXMTX0), TEX1=33 (GX_TEXMTX1)
+    push_xf(0x1018, {(30u << 6) | (33u << 12)});
+
+    // CP VCD_LO: POS direct (1 << 9); VCD_HI: TEX0 direct (1 << 0)
+    fifo.push_back(0x08); fifo.push_back(0x50); push_be32(1u << 9);
+    fifo.push_back(0x08); fifo.push_back(0x60); push_be32(1u);
+    // CP VAT_A[0]: POS_CNT=3 (1), POS_TYPE=F32 (4<<1), TEX0_CNT=2 (1<<21), TEX0_TYPE=F32 (4<<22)
+    fifo.push_back(0x08); fifo.push_back(0x70); push_be32(1u | (4u << 1) | (1u << 21) | (4u << 22));
+
+    // Emit two consecutive GX_TRIANGLES with identical state -> should coalesce into 1 draw with 6 indices.
+    for (int tri = 0; tri < 2; ++tri) {
+        fifo.push_back(0x90); push_be16(3);
+        push_f32(0.0f); push_f32(0.0f); push_f32(0.0f); push_f32(0.2f); push_f32(0.4f);
+        push_f32(1.0f); push_f32(0.0f); push_f32(0.0f); push_f32(0.8f); push_f32(0.4f);
+        push_f32(0.0f); push_f32(1.0f); push_f32(0.0f); push_f32(0.2f); push_f32(0.9f);
+    }
+
+    std::string err;
+    assert(gx.submit_fifo_bytes(fifo, &err));
+    gx.end_frame();
+    const auto f = gx.completed_frame();
+    // Coalesced into 1 draw call of 6 indices
+    assert(f.items.size() == 1);
+    assert(f.items[0].draw.index_count == 6);
+    assert(f.vertices.size() == 6);
+    // uv0 mirrored: (0.2, 0.4) -> (0.8, 0.4)
+    assert(std::fabs(f.vertices[0].uv0[0] - 0.8f) < 1e-4f);
+    assert(std::fabs(f.vertices[0].uv0[1] - 0.4f) < 1e-4f);
+    // uv1 generated from TEX0 via TEXMTX1: (0.2, 0.4) -> (0.35, 0.30)
+    assert(std::fabs(f.vertices[0].uv1[0] - 0.35f) < 1e-4f);
+    assert(std::fabs(f.vertices[0].uv1[1] - 0.30f) < 1e-4f);
+}
+
 } // namespace
 
 int main() {
@@ -1725,6 +1807,7 @@ int main() {
     test_gx_host_and_state_decoding();
     test_gx_live_texture_rebind_invalidation();
     test_gx_initial_clear_and_pnmtxidx();
+    test_gx_texmtx_texgen_and_draw_coalescing();
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);

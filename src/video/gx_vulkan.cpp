@@ -14,7 +14,7 @@ namespace fzgx {
 namespace {
 
 constexpr uint32_t kMaxMaterialDescriptors = 2048;
-constexpr uint32_t kMaxLiveMaterialDescriptors = 8192;
+constexpr uint32_t kMaxLiveMaterialDescriptors = 16384;
 constexpr VkDeviceSize kDynVboBytes = 16u * 1024u * 1024u;
 constexpr VkDeviceSize kDynIboBytes = 4u * 1024u * 1024u;
 
@@ -1494,6 +1494,15 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                              static_cast<uint32_t>(retired_live_desc_sets_[fi].size()),
                              retired_live_desc_sets_[fi].data());
         retired_live_desc_sets_[fi].clear();
+    }
+    // Prevent live_mat_desc_pool_ exhaustion across long sessions / many dynamic texture states.
+    if (live_mat_cache_.size() >= kMaxLiveMaterialDescriptors - 2048u) {
+        for (const auto& [k, entry] : live_mat_cache_) {
+            if (entry.set != VK_NULL_HANDLE) {
+                retired_live_desc_sets_[fi].push_back(entry.set);
+            }
+        }
+        live_mat_cache_.clear();
     }
 
     // Upload dynamic vertices and indices for this frame

@@ -370,11 +370,25 @@ private:
     void apply_xf_register(uint16_t addr, uint32_t val);
     void rebuild_vtx_desc_mask();
     void rebuild_proj_from_xf();
+    std::array<float, 2> eval_tex_coord(uint32_t coord_idx,
+                                        const float pos[3],
+                                        const float nrm[3],
+                                        const std::array<std::array<float, 2>, 8>& raw_uvs,
+                                        const std::array<uint8_t, 8>& vtx_tex_mtx,
+                                        uint8_t vtx_tex_mtx_mask) const;
 
     mutable std::mutex mu_;
 
     std::array<std::array<float, 12>, 10> pos_mtx_{};
+    std::array<float, 256> xf_mtx_mem_{};
+    std::array<float, 256> xf_dual_mtx_mem_{};
     uint32_t current_mtx_{0};
+    uint32_t mat_idx_a_{0};
+    uint32_t mat_idx_b_{0};
+    uint32_t num_tex_gens_{0};
+    bool xf_dual_tex_enable_{false};
+    std::array<uint32_t, 8> xf_tex_gen_{};
+    std::array<uint32_t, 8> xf_dual_tex_{};
     std::array<float, 16> proj_mtx_{};
     std::array<float, 6> xf_proj_params_{1.0f, 0.0f, 1.0f, 0.0f, -1.0f, -2.0f};
     bool is_ortho_{false};

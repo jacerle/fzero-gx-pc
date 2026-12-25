@@ -59,6 +59,6 @@ if [[ "${FZGX_SKIP_HEADLESS_BOOT:-0}" != "1" ]]; then
         BOOT_DATA_HOME="$HOME/.var/app/io.github.fzerogx.FZeroGXPC/data"
     fi
     if [[ -n "$BOOT_DATA_HOME" ]]; then
-        XDG_DATA_HOME="$BOOT_DATA_HOME" "$BUILD_DIR/fzero-gx-pc" --headless-boot "" 60 --auto-advance
+        XDG_DATA_HOME="$BOOT_DATA_HOME" "$BUILD_DIR/fzero-gx-pc" --headless-boot "" "${FZGX_BOOT_FRAMES:-60}" --auto-advance
     fi
 fi

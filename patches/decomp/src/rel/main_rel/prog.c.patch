@@ -54,3 +54,13 @@
          prog_question->enabled = 0;
          result = 1;
      }
+@@ -737,6 +727,9 @@
+ }
+ 
+ s32 screen_get_mode(void) {
++    if (fzgx_video_hor_plus_enabled() && fzgx_video_get_aspect_ratio() >= 1.5f) {
++        return SCREEN_WIDE;
++    }
+     return screen_mode;
+ }
+ 

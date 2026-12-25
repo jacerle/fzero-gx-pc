@@ -188,14 +188,37 @@ void main() {
         vec3 cc = pick_color_arg((sc.x >> 16) & 0xFFu, regs, tex, ras, kc);
         vec3 cd = pick_color_arg((sc.x >> 24) & 0xFFu, regs, tex, ras, kc);
 
-        float csgn = ((sc.y >> 2) & 1u) != 0u ? -1.0 : 1.0; // wait: op is bit 0, let's match C++ packing!
-        csgn = (sc.y & 1u) != 0u ? -1.0 : 1.0;
-        float cbias = bias_val((sc.y >> 4) & 3u);
-        float cscale = scale_val((sc.y >> 8) & 3u);
+        uint cop_bit = sc.y & 1u;
+        uint cbias_code = (sc.y >> 4) & 3u;
+        uint cscale_code = (sc.y >> 8) & 3u;
         bool cclamp = ((sc.y >> 12) & 1u) != 0u;
         uint cout_reg = min((sc.y >> 16) & 3u, 3u);
 
-        vec3 cout = (cd + csgn * mix(ca, cb, cc) + vec3(cbias)) * cscale;
+        vec3 cout;
+        if (cbias_code == 3u) {
+            // GameCube TEV compare op (bias == 3): op_bit 0=GT, 1=EQ; scale_code 0=R8, 1=GR16, 2=BGR24, 3=RGB8.
+            vec3 a255 = floor(ca * 255.0 + 0.5);
+            vec3 b255 = floor(cb * 255.0 + 0.5);
+            if (cscale_code == 3u) {
+                bvec3 pass = (cop_bit == 0u) ? greaterThan(a255, b255) : equal(a255, b255);
+                cout = cd + vec3(pass.r ? cc.r : 0.0, pass.g ? cc.g : 0.0, pass.b ? cc.b : 0.0);
+            } else {
+                float lhs = a255.r;
+                float rhs = b255.r;
+                if (cscale_code == 1u) {
+                    lhs += a255.g * 256.0;
+                    rhs += b255.g * 256.0;
+                } else if (cscale_code == 2u) {
+                    lhs += a255.g * 256.0 + a255.b * 65536.0;
+                    rhs += b255.g * 256.0 + b255.b * 65536.0;
+                }
+                bool pass = (cop_bit == 0u) ? (lhs > rhs) : (lhs == rhs);
+                cout = cd + (pass ? cc : vec3(0.0));
+            }
+        } else {
+            float csgn = (cop_bit != 0u) ? -1.0 : 1.0;
+            cout = (cd + csgn * mix(ca, cb, cc) + vec3(bias_val(cbias_code))) * scale_val(cscale_code);
+        }
         if (cclamp) cout = clamp(cout, vec3(0.0), vec3(1.0));
 
         float aa = pick_alpha_arg(sa.x & 0xFFu, regs, tex, ras, ka);
@@ -203,13 +226,38 @@ void main() {
         float ac = pick_alpha_arg((sa.x >> 16) & 0xFFu, regs, tex, ras, ka);
         float ad = pick_alpha_arg((sa.x >> 24) & 0xFFu, regs, tex, ras, ka);
 
-        float asgn = (sa.y & 1u) != 0u ? -1.0 : 1.0;
-        float abias = bias_val((sa.y >> 4) & 3u);
-        float ascale = scale_val((sa.y >> 8) & 3u);
+        uint aop_bit = sa.y & 1u;
+        uint abias_code = (sa.y >> 4) & 3u;
+        uint ascale_code = (sa.y >> 8) & 3u;
         bool aclamp = ((sa.y >> 12) & 1u) != 0u;
         uint aout_reg = min((sa.y >> 16) & 3u, 3u);
 
-        float aout = (ad + asgn * mix(aa, ab, ac) + abias) * ascale;
+        float aout;
+        if (abias_code == 3u) {
+            bool pass = false;
+            if (ascale_code == 3u) {
+                float a255 = floor(aa * 255.0 + 0.5);
+                float b255 = floor(ab * 255.0 + 0.5);
+                pass = (aop_bit == 0u) ? (a255 > b255) : (a255 == b255);
+            } else {
+                vec3 ca255 = floor(ca * 255.0 + 0.5);
+                vec3 cb255 = floor(cb * 255.0 + 0.5);
+                float lhs = ca255.r;
+                float rhs = cb255.r;
+                if (ascale_code == 1u) {
+                    lhs += ca255.g * 256.0;
+                    rhs += cb255.g * 256.0;
+                } else if (ascale_code == 2u) {
+                    lhs += ca255.g * 256.0 + ca255.b * 65536.0;
+                    rhs += cb255.g * 256.0 + cb255.b * 65536.0;
+                }
+                pass = (aop_bit == 0u) ? (lhs > rhs) : (lhs == rhs);
+            }
+            aout = ad + (pass ? ac : 0.0);
+        } else {
+            float asgn = (aop_bit != 0u) ? -1.0 : 1.0;
+            aout = (ad + asgn * mix(aa, ab, ac) + bias_val(abias_code)) * scale_val(ascale_code);
+        }
         if (aclamp) aout = clamp(aout, 0.0, 1.0);
 
         regs[cout_reg].rgb = cout;
