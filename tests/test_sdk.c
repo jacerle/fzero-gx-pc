@@ -13,28 +13,8 @@
 void fzgx_test_native_sdk(void);
 void fzgx_test_boot_entry(void);
 
-/* arc.c has no public header yet; layouts as in external/fzero-gx-decomp/src/dol/arc.c. */
-typedef struct ARCHeader ARCHeader;
-typedef struct ARCHandle {
-    void *archiveStartAddr;
-    void *FSTStart;
-    void *fileStart;
-    u32 entryNum;
-    char *FSTStringStart;
-    u32 FSTLength;
-    u32 currDir;
-} ARCHandle;
-typedef struct ARCFileInfo {
-    ARCHandle *handle;
-    u32 startOffset;
-    u32 length;
-} ARCFileInfo;
-u32 fn_8006A3DC(ARCHeader *src, ARCHandle *dst);                       /* ARCInitHandle */
-s32 fn_8006A480(ARCHandle *handle, const char *path, ARCFileInfo *af); /* ARCOpen */
-BOOL fn_8006A8CC(ARCHandle *handle, char *path, u32 maxlen);           /* ARCGetCurrentDir */
-void *fn_8006A998(ARCFileInfo *af);                                    /* ARCGetStartAddrInMem */
-u32 fn_8006A9AC(ARCFileInfo *af);                                      /* ARCGetLength */
-s32 fn_8006A9B4(ARCHandle *handle, const char *dirName);               /* ARCChangeDir */
+/* arc.c declares ARCGetCurrentDir internally; the other ARC* APIs come from <dolphin/arc.h>. */
+BOOL ARCGetCurrentDir(ARCHandle *handle, char *path, u32 maxlen);
 
 static void put_be32(u8 *p, u32 v) {
     p[0] = (u8)(v >> 24);
@@ -234,22 +214,22 @@ static void test_arc(void) {
     memcpy(arc + 0x80, "WORLD", 5);
     memcpy(arc + 0x88, "abc", 3);
 
-    assert(fn_8006A3DC((ARCHeader *)arc, &handle) == 1);
+    assert(ARCInitHandle((ARCHeader *)arc, &handle) == 1);
     assert(handle.entryNum == 4 && handle.currDir == 0);
-    assert(fn_8006A3DC((ARCHeader *)arc, &handle) == 1); /* re-init of a converted buffer */
+    assert(ARCInitHandle((ARCHeader *)arc, &handle) == 1); /* re-init of a converted buffer */
 
-    assert(fn_8006A480(&handle, "hello.TXT", &af) == 1); /* lookup is case-insensitive */
-    assert(fn_8006A9AC(&af) == 5 && memcmp(fn_8006A998(&af), "WORLD", 5) == 0);
-    assert(fn_8006A480(&handle, "/sub/inner.bin", &af) == 1);
-    assert(fn_8006A9AC(&af) == 3 && memcmp(fn_8006A998(&af), "abc", 3) == 0);
-    assert(fn_8006A480(&handle, "sub", &af) == 0);        /* a directory is not a file */
-    assert(fn_8006A480(&handle, "missing.bin", &af) == 0);
+    assert(ARCOpen(&handle, "hello.TXT", &af) == 1); /* lookup is case-insensitive */
+    assert(ARCGetLength(&af) == 5 && memcmp(ARCGetStartAddrInMem(&af), "WORLD", 5) == 0);
+    assert(ARCOpen(&handle, "/sub/inner.bin", &af) == 1);
+    assert(ARCGetLength(&af) == 3 && memcmp(ARCGetStartAddrInMem(&af), "abc", 3) == 0);
+    assert(ARCOpen(&handle, "sub", &af) == 0);        /* a directory is not a file */
+    assert(ARCOpen(&handle, "missing.bin", &af) == 0);
 
-    assert(fn_8006A9B4(&handle, "sub") == 1);
-    assert(fn_8006A8CC(&handle, path, sizeof(path)) && strcmp(path, "/sub/") == 0);
-    assert(fn_8006A480(&handle, "inner.bin", &af) == 1 && fn_8006A9AC(&af) == 3);
-    assert(fn_8006A480(&handle, "../Hello.txt", &af) == 1 && fn_8006A9AC(&af) == 5);
-    assert(fn_8006A9B4(&handle, "inner.bin") == 0);
+    assert(ARCChangeDir(&handle, "sub") == 1);
+    assert(ARCGetCurrentDir(&handle, path, sizeof(path)) && strcmp(path, "/sub/") == 0);
+    assert(ARCOpen(&handle, "inner.bin", &af) == 1 && ARCGetLength(&af) == 3);
+    assert(ARCOpen(&handle, "../Hello.txt", &af) == 1 && ARCGetLength(&af) == 5);
+    assert(ARCChangeDir(&handle, "inner.bin") == 0);
 }
 
 void fzgx_test_native_sdk(void) {

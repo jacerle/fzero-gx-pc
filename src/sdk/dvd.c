@@ -109,12 +109,12 @@ BOOL DVDOpen(const char *fileName, DVDFileInfo *fileInfo) {
     return DVDFastOpen(entrynum, fileInfo);
 }
 
-BOOL DVDClose(DVDFileInfo *fileInfo) {
+s32 DVDClose(DVDFileInfo *fileInfo) {
     (void)fileInfo; /* nothing is held open on the host side */
     return TRUE;
 }
 
-BOOL DVDChangeDir(const char *dirName) {
+BOOL DVDChangeDir(char *dirName) {
     char abs_path[FZGX_DVD_PATH_MAX];
     bool is_dir = false;
     s32 entrynum;

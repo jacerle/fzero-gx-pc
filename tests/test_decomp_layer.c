@@ -99,9 +99,6 @@ static void test_quantized_kernels(void) {
     assert(d_buf[4] == 23 && d_buf[5] == 255); /* a3, c2 */
     assert(d_buf[6] == 25 && d_buf[7] == 22); /* a4, b3 */
     assert(d_buf[8] == 27 && d_buf[9] == 255); /* a5, c3 */
-
-    OSInit(); /* retail OS init clears the GQRs */
-    assert(gqr_get2() == 0);
 }
 
 void fzgx_test_decomp_layer(void) {

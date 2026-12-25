@@ -260,7 +260,9 @@ fzgx_apply_warnings(fzgx_video_ui)
 # blocker, patches/decomp/<path>.patch is applied to a copy under build/decomp_overlay/;
 # the overlay shrinks as upstream lands R4/R5 (docs/RECOMPILATION_SCOPE.md).
 find_package(Git REQUIRED)
-set(FZGX_DECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/fzero-gx-decomp")
+set(FZGX_DECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/fzero-gx-decomp" CACHE PATH
+    "Path to fzero-gx-decomp source tree (defaults to external/fzero-gx-decomp submodule)")
+message(STATUS "Using fzero-gx-decomp at: ${FZGX_DECOMP_DIR}")
 set(FZGX_DECOMP_PATCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/patches/decomp")
 set(FZGX_DECOMP_OVERLAY_DIR "${CMAKE_CURRENT_BINARY_DIR}/decomp_overlay")
 
@@ -296,11 +298,9 @@ function(fzgx_decomp_sources out_var)
     set(${out_var} "${result}" PARENT_SCOPE)
 endfunction()
 
-# Shared compile environment for decomp TUs and the native SDK: the port's replacements for the
-# decomp's hardware/asm headers (searched first), decomp headers, and mwcc_shim.h force-included
-# so s32/u32 stay 32-bit on LP64/LLP64 hosts.
+# Shared compile environment for decomp TUs and the native SDK: upstream's own host-C11 headers
+# in FZGX_DECOMP_DIR/include plus mwcc_shim.h force-included for MWCC intrinsics and port helpers.
 set(FZGX_DECOMP_INCLUDE_DIRS
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/fzgx_port/decomp_overrides"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${FZGX_DECOMP_DIR}/include"
 )
@@ -315,6 +315,7 @@ set(FZGX_DECOMP_GNU_ERROR_FLAGS
 )
 add_library(fzgx_decomp_env INTERFACE)
 target_include_directories(fzgx_decomp_env INTERFACE ${FZGX_DECOMP_INCLUDE_DIRS})
+target_compile_definitions(fzgx_decomp_env INTERFACE BUILD_VERSION=0 VERSION_GFZE01)
 if(MSVC)
     target_compile_options(fzgx_decomp_env INTERFACE
         "$<$<COMPILE_LANGUAGE:C>:/FI${FZGX_DECOMP_SHIM}>")
@@ -334,6 +335,8 @@ else()
                 --module main_rel
                 --shim "${FZGX_DECOMP_SHIM}"
                 --include-dirs ${FZGX_DECOMP_INCLUDE_DIRS}
+                --flag=-DBUILD_VERSION=0
+                --flag=-DVERSION_GFZE01
                 ${FZGX_STATUS_FLAG_ARGS}
                 --out "${CMAKE_CURRENT_SOURCE_DIR}/docs/MAIN_REL_STATUS.md"
         COMMENT "Compiling main_rel TUs for docs/MAIN_REL_STATUS.md"
@@ -357,22 +360,18 @@ fzgx_apply_warnings(fzgx_sdk)
 # main.dol TUs that compile natively against the SDK replacement.
 fzgx_decomp_sources(FZGX_DECOMP_DOL_SOURCES
     src/dol/arc.c
-    src/dol/ClampStick.c
-    src/dol/fn_8007ED90.c
+    src/dol/pad/Padclamp.c
 )
 add_library(fzgx_decomp STATIC
     ${FZGX_DECOMP_DOL_SOURCES}
-    src/decomp_port/dol_data.c
     src/decomp_port/arc_host_order.c
 )
 target_link_libraries(fzgx_decomp PUBLIC fzgx_decomp_env fzgx_sdk)
 
-# main_rel TUs that compile natively (docs/MAIN_REL_STATUS.md, target main_rel_status). Built
-# but not linked yet: the module links once all 85 TUs, its data and the DOL code it calls do.
-# GCC/Clang only until decomp data (__declspec(section ...)) has an MSVC spelling.
+# main_rel TUs compiled natively (docs/MAIN_REL_STATUS.md, target main_rel_status).
 if(NOT MSVC)
     fzgx_decomp_sources(FZGX_MAIN_REL_SOURCES
-        src/rel/main_rel/alloc_b.c
+        src/rel/main_rel/alloc.c
         src/rel/main_rel/bg_tow.c
         src/rel/main_rel/car_test_b.c
         src/rel/main_rel/light.c

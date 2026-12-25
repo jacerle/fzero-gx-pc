@@ -1,0 +1,75 @@
+# F-Zero GX Native PC Port — Approved Implementation Plan
+
+**Status:** Approved on 2026-12-25. Step 1 source reconciliation is already applied in the working tree (uncommitted, awaiting Phase 0 `cmake` + `g++` install to run full CMake build and `ctest`).
+
+**Decomp tree:** `/home/erlend/Projects/fzero-gx-decomp` (`main` at `71235fb2a`, R1–R7 host-C11 ready; `fzero-gx-pc` `CMakeLists.txt` accepts `-DFZGX_DECOMP_DIR=/home/erlend/Projects/fzero-gx-decomp`).
+
+---
+
+## Locked-In Architectural Decisions (Approved 2026-12-25)
+
+1. **Toolchain:** Install `cmake` and `gcc` (`g++`) via Homebrew (`brew install cmake gcc`) on this Bazzite host.
+2. **Static `.rel` Linking:** Compile all 14 gameplay `.rel` modules statically into `fzero-gx-pc`, renaming each module's `_prolog`/`_epilog`/`_unresolved` via CMake compile definitions (`-D_prolog=fzgx_rel_<mod>_prolog`, etc.) and replacing `rel_load_module`/`RelDest` (`src/rel/main_rel/relocation.c`) with a static module registry (`src/sdk/rel_registry.c`).
+3. **Downstream Overlays Only:** Never edit `/home/erlend/Projects/fzero-gx-decomp` directly for port-specific work; keep all port adaptations in `patches/decomp/<path>.patch` or `src/decomp_port/`.
+4. **Audio Strategy:** Compile the decomp's `sasnd` + `adx` + `ahx` + `ax`/`mix` C code and bridge at the `AI`/`DSP` DMA output boundary (`AIInitDMA` → 32 kHz stereo PCM resampled into `AudioEngine`/SDL3).
+5. **FMV (`.sfd`) Strategy:** Route `movie`/`movie_module` playback through `fzero-gx-pc`'s existing FFmpeg `SofdecPlayer` (`fzgx_av_sofdec_*`).
+
+---
+
+## Phase 0 — Toolchain Restoration & Step 1 Verification
+
+- Run `brew install cmake gcc`.
+- Configure, build, and test `fzero-gx-pc` against `/home/erlend/Projects/fzero-gx-decomp`:
+  ```bash
+  cmake --preset linux-debug -DFZGX_DECOMP_DIR=/home/erlend/Projects/fzero-gx-decomp
+  cmake --build --preset linux-debug
+  ctest --preset linux-debug --output-on-failure
+  ./build/linux-debug/fzero-gx-pc --headless-smoke
+  ```
+- Commit the Step 1 reconciliation changes once green.
+
+## Phase 1 — Native Dolphin SDK Completion (`fzgx_sdk`)
+
+Complete the missing Dolphin SDK subsystems required to link `main.dol` + `main_rel` + all `.rel` modules (see `/home/erlend/Projects/fzero-gx-decomp/docs/PLATFORM_BOUNDARY.md` and `tools/consolidate/hostlink.py --undefined`):
+
+- `src/sdk/ar.c`: 16 MiB host-allocated ARAM (`ARInit`, `ARAlloc`, `ARFree`, `ARGetBaseAddress`, `ARGetSize`, `ARStartDMA`) and `ARQ` (`ARQInit`, `ARQPostRequest`, `ARQFlushQueue`, `ARQSetChunkSize`) backed by `memcpy` + `fzgx_sdk_defer()`.
+- `src/sdk/os_thread.c`: Cooperative `OSThread`, `OSMutex`, `OSCond`, `OSMessageQueue`, `OSAlarm`, `OSFont`, `OSCache` no-ops (`DCFlushRange`, `DCInvalidateRange`, `DCStoreRange`, `ICInvalidateRange`, `LCEnable`, `LCDisable`, `LCQueueWait`), `OSMemory`/`OSReset`/`OSRtc` stubs, plus OS low-memory globals and `password_get_console_hash()` in `src/sdk/ppc_state.c`.
+- `src/sdk/ai_dsp_exi_si.c`: `AI`, `DSP`, `EXI`, `SI`, and `LG` (Logitech steering wheel returning no wheel connected, avoiding `lg.c`'s 32-bit pointer handle).
+- `src/sdk/rel_registry.c`: Static `.rel` module registry replacing `OSLink`/`OSLinkFixed`/`OSUnlink` and `rel_load_module`/`RelDest`.
+
+## Phase 2 — Compile & Link `main.dol` + `main_rel` + All 14 Gameplay `.rel` Modules
+
+- Add CMake helper `fzgx_add_decomp_module(<target> <rel_dir>)` compiling each `.rel` with `-fno-strict-aliasing -fno-common` and `-D_prolog=fzgx_rel_<mod>_prolog -D_epilog=fzgx_rel_<mod>_epilog -D_unresolved=fzgx_rel_<mod>_unresolved`.
+- Expand `fzgx_decomp` (`main.dol` game & middleware TUs): `src/dol/av/` (omitting `game_main.c`/`game_main_disc.c`/`mmu.c`), `src/dol/mtx/`, `src/dol/render/`, `src/dol/perf/`, `src/dol/os/heap.c`, `src/dol/arc.c`, `src/dol/pad/Padclamp.c`, and pure-C GX state TUs from `src/dol/gx/`.
+- Expand `fzgx_main_rel` to all 106 TUs of `src/rel/main_rel/` and wire `fzgx_main_module_entry = fzgx_rel_main_rel_prolog` in `src/boot/boot.c`.
+- Add the remaining 13 gameplay `.rel` libraries (`title`, `sel`, `customize`, `option`, `story`, `replay`, `profile`, `pilotpoint`, `interview`, `winning`, `car_colchg`, `movie`, `movie_module`).
+- Add downstream overlay patches under `patches/decomp/src/rel/main_rel/` for the 4 remaining 64-bit/hardware TUs (`relocation.c`, `_prolog.c`, `load.c`, `bg_lig.c`) plus retail crash guards documented in `PLATFORM_BOUNDARY.md`.
+
+## Phase 3 — 64-bit GX-to-Vulkan Bridge (`src/sdk/gx_host.c` + `src/video/gx_state.cpp`)
+
+- Implement `src/sdk/gx_host.c` for hardware-register & 64-bit-address GX APIs:
+  - `GXInit`, `GXSetViewport*`, `GXSetScissor*`, `GXSetCopyClear`, `GXCopyDisp`, `GXCopyTex`, `GXDrawDone`, `GXFlush`, `GXSetDrawDoneCallback`.
+  - `GXCallDisplayList`, `GXBeginDisplayList`/`GXEndDisplayList`, `GXSetArray`, `GXInitTexObj*`/`GXLoadTexObj`, `GXInitTlutObj`/`GXLoadTlut`, `GXPeekARGB`/`GXPeekZ`.
+- Extend `GxStateProcessor` in `src/video/gx_state.cpp` to decode all BP (`0x61`), CP (`0x08`), and XF (`0x10`) FIFO commands emitted by `src/dol/gx/*.c`.
+
+## Phase 4 — Host-Endian & 64-bit Asset Converters (`src/decomp_port/converters/`)
+
+Guided by `/home/erlend/Projects/fzero-gx-decomp/tools/consolidate/hostconv.py` and `hostmodel_convert.py`:
+- `.arc` (`ARCInitHandle` + `load.c` ARAM reader)
+- `.gma` (`av_disp_init_model_archive` / `av_disp_init_model`)
+- `.tpl` (`av_load_texture_list*`, `bitmap_load_common`, `face_load`, `rob.c`)
+- `stage/COLI_COURSE*.lz` (`stcoli_load`)
+- `.skl`, `.mta`, `.mal` (`skl_init`, `offset_table_relocate`, `motasglist_create`)
+- `.fmi`, `livecam_*.bin`, `*_int*.bin`, `.ltt`
+- `snd/normal_se/PACK*` (`SndLoad*`)
+- `SaveData`, `MachineRecord`, `Ghost` (keep `.gci` files big-endian on disk for Dolphin compatibility; swap after CRC on load and before CRC on save)
+
+## Phase 5 — Boot Bring-Up
+
+Boot `fzero-gx-pc --boot` against a `GFZE01` `.rvz`/`.iso`: Boot Picture → Sega/AV logos → Title Screen (`fz.title.rel`) → Main Menu (`fz.sel.rel`) → Machine Select → Mute City race (`main_rel`), verifying GCI saves and gamepad/keyboard input.
+
+## Phase 6 — Audio, FMV & PC Enhancements
+
+- Wire `AI`/`DSP` DMA 32 kHz PCM output into `AudioEngine` (SDL3 Audio).
+- Wire `movie`/`movie_module` to `SofdecPlayer` (`FFmpeg` → Vulkan + CRT).
+- Hook Hor+ widescreen projection/culling, >60 FPS render-frame interpolation, and bump `external/fzero-gx-decomp` submodule once `jacerle/fzero-gx-decomp` is synced.
