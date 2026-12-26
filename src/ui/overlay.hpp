@@ -6,6 +6,7 @@
 #include "audio/audio_engine.hpp"
 #include "core/config.hpp"
 #include "core/paths.hpp"
+#include "core/perf_logger.hpp"
 #include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "game/dol_rel_loader.hpp"
@@ -34,6 +35,7 @@ public:
               AudioEngine& audio,
               SofdecPlayer& sofdec,
               VulkanRenderer& renderer,
+              PerfLogger& perf,
               bool allow_auto_boot = true);
     ~OverlayUI();
 
@@ -101,6 +103,8 @@ private:
     AudioEngine& audio_;
     SofdecPlayer& sofdec_;
     VulkanRenderer& renderer_;
+    PerfLogger& perf_;
+    std::string last_perf_summary_;
 
     bool overlay_open_{false};
     bool show_asset_setup_{false};

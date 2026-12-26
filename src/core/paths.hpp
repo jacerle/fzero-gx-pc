@@ -15,6 +15,7 @@ struct AppPaths {
     std::filesystem::path assets_base_dir;
     std::filesystem::path assets_arcade_hd_dir;
     std::filesystem::path assets_manifest_file;
+    std::filesystem::path logs_dir;
 };
 
 AppPaths resolve_app_paths();

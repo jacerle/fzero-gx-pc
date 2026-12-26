@@ -37,4 +37,7 @@ void set_vi_retrace_hook(std::function<void()> hook);
 // with alpha in (0, 1) when >60 FPS render-frame interpolation is active.
 void set_vi_interp_hook(std::function<bool(float alpha)> hook);
 
+// Returns the most recent game CPU simulation duration (ms) between VIWaitForRetrace return and next entry.
+float last_vi_game_sim_ms();
+
 } // namespace fzgx

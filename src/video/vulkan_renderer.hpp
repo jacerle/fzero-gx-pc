@@ -25,6 +25,11 @@ struct RendererDiagnostics {
     uint32_t swapchain_height{720};
     float current_fps{0.0f};
     float avg_frame_ms{0.0f};
+    float last_frame_ms{0.0f};
+    float last_wait_ms{0.0f};
+    float last_record_ms{0.0f};
+    float last_present_ms{0.0f};
+    uint64_t last_present_done_ns{0};
     std::vector<float> frame_time_history;
     bool using_librashader{false};
     bool using_fsr{false};

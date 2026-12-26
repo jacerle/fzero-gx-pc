@@ -6,8 +6,9 @@
 #include "audio/audio_engine.hpp"
 #include "boot/boot.h"
 #include "core/config.hpp"
-#include "core/shader_presets.hpp"
 #include "core/paths.hpp"
+#include "core/perf_logger.hpp"
+#include "core/shader_presets.hpp"
 #include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
 #include "disc/rvz_backend.hpp"
@@ -2071,6 +2072,113 @@ void test_gx_xf_lighting() {
     assert(std::abs(ras1[0] - 0.0f) < 0.01f);
 }
 
+void test_perf_logger(const std::filesystem::path& tmp) {
+    using namespace fzgx;
+
+    // 1. Stats math: 98 steady 16.0 ms frames + 2 spikes (30.0 ms, 40.0 ms)
+    std::vector<PerfFrameSample> samples;
+    samples.reserve(100);
+    for (int i = 0; i < 100; ++i) {
+        PerfFrameSample s{};
+        s.frame_index = static_cast<uint64_t>(i + 1);
+        s.elapsed_seconds = static_cast<double>(i) * 0.016;
+        s.game_frame = static_cast<uint32_t>(i + 1);
+        s.mode = 5;
+        s.submode = 2;
+        s.frame_ms = (i == 50) ? 30.0f : (i == 99 ? 40.0f : 16.0f);
+        s.sim_ms = 4.0f;
+        s.input_poll_ms = 0.2f;
+        s.render_wait_ms = 8.0f;
+        s.render_record_ms = 2.0f;
+        s.present_ms = 1.0f;
+        s.input_to_present_ms = (i == 99) ? 20.0f : 10.0f;
+        s.event_to_present_ms = (i % 10 == 0) ? 14.0f : -1.0f;
+        s.gx_draws = 120;
+        s.gx_verts = 6400;
+        s.gx_efb_copies = 1;
+        samples.push_back(s);
+    }
+
+    const PerfStats st = compute_perf_stats(samples, 25.0f);
+    assert(st.sample_count == 100u);
+    assert(st.spike_count == 2u);
+    assert(std::abs(st.p50_frame_ms - 16.0f) < 0.01f);
+    assert(std::abs(st.p99_frame_ms - 30.0f) < 0.01f);
+    assert(std::abs(st.max_frame_ms - 40.0f) < 0.01f);
+    assert(std::abs(st.one_percent_low_fps - (1000.0f / 30.0f)) < 0.1f);
+    assert(std::abs(st.point_one_percent_low_fps - (1000.0f / 40.0f)) < 0.1f);
+    assert(std::abs(st.avg_sim_ms - 4.0f) < 0.01f);
+    assert(std::abs(st.avg_render_wait_ms - 8.0f) < 0.01f);
+    assert(std::abs(st.avg_input_to_present_ms - 10.1f) < 0.01f);
+    assert(std::abs(st.max_input_to_present_ms - 20.0f) < 0.01f);
+    assert(st.event_sample_count == 10u);
+    assert(std::abs(st.avg_event_to_present_ms - 14.0f) < 0.01f);
+    assert(std::abs(st.max_event_to_present_ms - 14.0f) < 0.01f);
+
+    // 2. PerfLogger CSV write, rolling window cap, threshold update, and summary footer
+    PerfLogger logger;
+    logger.set_spike_threshold_ms(25.0f);
+    const auto csv_path = tmp / "perf_logs" / "test_session.csv";
+    PerfSessionMetadata meta{};
+    meta.build_sha = "testsha";
+    meta.gpu_name = "TestGPU";
+    meta.present_mode = "FIFO";
+    meta.shader_mode = "BuiltinCrt";
+    meta.internal_width = 1280;
+    meta.internal_height = 960;
+    meta.swapchain_width = 1920;
+    meta.swapchain_height = 1080;
+    meta.target_fps = 60;
+    std::string err;
+    assert(logger.start_logging(csv_path, meta, &err));
+    assert(logger.is_logging());
+
+    for (const auto& s : samples) {
+        logger.record_frame(s);
+    }
+    assert(logger.session_frame_count() == 100u);
+    assert(logger.session_spike_count() == 2u);
+    assert(logger.rolling_spike_count() == 2u);
+
+    logger.set_spike_threshold_ms(35.0f);
+    assert(logger.rolling_spike_count() == 1u);
+    assert(logger.session_spike_count() == 1u);
+
+    const PerfStats final_st = logger.stop_logging();
+    assert(!logger.is_logging());
+    assert(final_st.sample_count == 100u);
+    assert(final_st.spike_count == 1u); // threshold updated to 35 ms -> only 40 ms is a spike
+
+    std::ifstream in(csv_path);
+    assert(in.is_open());
+    std::string line;
+    size_t line_count = 0;
+    bool saw_header = false;
+    bool saw_summary = false;
+    while (std::getline(in, line)) {
+        ++line_count;
+        if (line.rfind("frame_idx,elapsed_s,", 0) == 0) saw_header = true;
+        if (line.rfind("# SUMMARY ", 0) == 0) saw_summary = true;
+    }
+    assert(saw_header);
+    assert(saw_summary);
+    // 1 meta line + 1 header line + 100 data rows + 1 summary line
+    assert(line_count == 103u);
+
+    // 3. Config persistence for performance settings
+    AppConfig cfg = make_default_config();
+    cfg.show_detailed_perf_hud = true;
+    cfg.perf_logging_enabled = true;
+    cfg.perf_spike_threshold_ms = 18.5f;
+    const auto cfg_path = tmp / "perf_cfg.json";
+    assert(save_config(cfg_path, cfg, &err));
+    AppConfig loaded{};
+    assert(load_config(cfg_path, loaded, &err));
+    assert(loaded.show_detailed_perf_hud == true);
+    assert(loaded.perf_logging_enabled == true);
+    assert(std::abs(loaded.perf_spike_threshold_ms - 18.5f) < 0.001f);
+}
+
 } // namespace
 
 int main() {
@@ -2103,6 +2211,7 @@ int main() {
     test_gx_initial_clear_and_pnmtxidx();
     test_gx_texmtx_texgen_and_draw_coalescing();
     test_gx_xf_lighting();
+    test_perf_logger(tmp);
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);

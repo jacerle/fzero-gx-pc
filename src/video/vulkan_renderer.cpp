@@ -1203,8 +1203,11 @@ void VulkanRenderer::render_frame(const AppConfig& config,
                                   double elapsed_seconds,
                                   bool draw_overlay) {
     const uint64_t now_ns = SDL_GetTicksNS();
-    const float dt_ms = static_cast<float>(now_ns - last_frame_ticks_ns_) / 1'000'000.0f;
+    const float dt_ms = (last_frame_ticks_ns_ != 0)
+                            ? static_cast<float>(now_ns - last_frame_ticks_ns_) / 1'000'000.0f
+                            : 0.0f;
     last_frame_ticks_ns_ = now_ns;
+    diag_.last_frame_ms = dt_ms;
     if (dt_ms > 0.0f && dt_ms < 1000.0f) {
         frame_times_ms_.push_back(dt_ms);
         if (frame_times_ms_.size() > 120) {
@@ -1227,11 +1230,14 @@ void VulkanRenderer::render_frame(const AppConfig& config,
         create_fsr_targets(swapchain_extent_.width, swapchain_extent_.height, nullptr);
     }
 
+    const uint64_t t_wait_start = SDL_GetTicksNS();
     vkWaitForFences(device_, 1, &in_flight_[current_frame_], VK_TRUE, UINT64_MAX);
 
     uint32_t img_idx = 0;
     VkResult acq = vkAcquireNextImageKHR(
         device_, swapchain_, UINT64_MAX, image_available_[current_frame_], VK_NULL_HANDLE, &img_idx);
+    const uint64_t t_record_start = SDL_GetTicksNS();
+    diag_.last_wait_ms = static_cast<float>(t_record_start - t_wait_start) / 1'000'000.0f;
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchain_dirty_ = true;
         return;
@@ -1584,6 +1590,8 @@ void VulkanRenderer::render_frame(const AppConfig& config,
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &render_finished_[img_idx];
     vkQueueSubmit(graphics_queue_, 1, &si, in_flight_[current_frame_]);
+    const uint64_t t_present_start = SDL_GetTicksNS();
+    diag_.last_record_ms = static_cast<float>(t_present_start - t_record_start) / 1'000'000.0f;
 
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -1592,6 +1600,9 @@ void VulkanRenderer::render_frame(const AppConfig& config,
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &img_idx;
     VkResult pres = vkQueuePresentKHR(graphics_queue_, &pi);
+    const uint64_t t_present_end = SDL_GetTicksNS();
+    diag_.last_present_ms = static_cast<float>(t_present_end - t_present_start) / 1'000'000.0f;
+    diag_.last_present_done_ns = t_present_end;
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
         swapchain_dirty_ = true;
     }

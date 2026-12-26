@@ -6,22 +6,14 @@ A cross-platform (Linux & Windows) native PC port project built downstream of [`
 > **No copyrighted game assets, binaries, or ROMs are included in this repository.**
 > You must provide your own legally dumped GameCube **F-Zero GX USA (`GFZE01`)** disc image (`.iso` / `.gcm`).
 
-## Current Milestone: Milestone 2 — RVZ Disc Streaming, Asset Browser, ADX Audio & Sofdec FMV
+## Features
 
-- **Direct `.rvz` / `.iso` / `.gcm` Mounting:** Full GameCube `.rvz` streaming decompression (Zstandard + Lagged Fibonacci PRNG RVZ packing + 32-chunk LRU cache), logical uncompressed ISO SHA-1 verification, `main.dol` & `.rel` inspection, and mod override layering.
-- **Native CRI ADX Music & Sofdec `.sfd` FMV Playback:** Built-in CRI ADX v3/v4 decoder mixed on **SDL3 Audio** (`48 kHz` stereo) and **FFmpeg** `.sfd` FMV playback rendered directly through the **Vulkan 1.3** + `librashader` / Built-in CRT pipeline.
-- **Unified Launcher & In-Game Overlay (Dear ImGui + SDL3 + Vulkan 1.3):**
-  - First-run ROM picker, GameCube header & FST verifier, background logical SHA-1 hasher, and calibration mode entry.
-  - Gamepad- and keyboard-navigable overlay (`F1`, `Guide`, or `Back + Start`) with 6 tabs:
-    - **General & ROM:** Disc verification, mod override directory, Dolphin-compatible GCI virtual Memory Card folders (Slots A & B).
-    - **Disc & Assets:** Interactive FST file browser, inline `.adx` music player, `.sfd` FMV player, `.rel`/`main.dol` section inspector, and asset extraction to mod directory.
-    - **Video & Aspect:** Internal resolution scaling (`1x`–`8x`), Hor+ aspect ratio (`Auto`, `4:3`, `16:9`, `16:10`, `21:9`), Race HUD anchoring (`Safe Centered` vs `Edge Anchored`), target framerate (`60`–`240` / `Uncapped`), and VSync (`Off`, `FIFO`, `Mailbox`).
-    - **Shaders & Post-FX:** Sharp mode, built-in Vulkan CRT shader (scanlines, phosphor mask, curvature, vignette), and dynamic-loaded `librashader` `.slangp` filter chains with live parameter sliders and 480p CRT feed toggle.
-    - **Controllers:** 4 GameCube ports via SDL3 Gamepad + Keyboard fallback, stick deadzone/outer gate, dual-stage analog + digital-click L/R trigger threshold calibration, and rumble test.
-    - **Audio & FMV:** Live SDL3 Audio volume controls, ADX track progress/loop controls, and FFmpeg Sofdec playback controls.
-- **480p / HD Calibration Scene:** Renders an interactive F-Zero-inspired neon speedway & SMPTE/trigger calibration target right away so you can tune CRT shaders, aspect ratios, internal resolutions, and controller calibration live.
+- **Native GameCube Boot & Asset Extraction:** Extracts your legally dumped F-Zero GX `.iso`/`.gcm`/`.rvz`/`.wia` once on startup (or mounts directly) with optional F-Zero AX (Triforce) HD texture overlay (`mod > arcade_hd > base` layering) and Dolphin-compatible `.gci` memory card folders (Slots A & B).
+- **GX-to-Vulkan 1.3 Renderer:** Live GX FIFO decoding, 16-stage TEV ubershader, full 8-light GX XF hardware lighting, mid-frame EFB copies, internal resolution scaling (`1x`–`8x`), Hor+ widescreen (`4:3`, `16:9`, `16:10`, `21:9`), >60 FPS render interpolation, AMD FSR 1.0, built-in CRT modes (High-Res PC/VGA & 480p EDTV/BVM), and bundled `librashader` presets.
+- **Native Audio & FMV:** Software AX DSP voice mixer with Aux FX, CRI ADX music & SFX banks on **SDL3 Audio** (`48 kHz`), and **FFmpeg** Sofdec `.sfd` FMV playback.
+- **Input & Overlay (`F1` / `Guide` / `Back + Start`):** 4-port SDL3 Gamepad + keyboard support, custom button remapping, stick sensitivity/deadzone/outer-gate calibration, rate-limited rumble, cheats tab, and live performance telemetry.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full technical design and Milestones 2–5 roadmap.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for architecture and roadmap details.
 
 ---
 
@@ -71,3 +63,41 @@ ctest --preset windows-msvc-debug --output-on-failure
 1. Obtain `librashader.so` (Linux) or `librashader.dll` (Windows) from [SnowflakePowered/librashader](https://github.com/SnowflakePowered/librashader/releases) (or build the C API crate).
 2. Place `librashader.so` / `librashader.dll` beside the `fzero-gx-pc` executable (or browse to it under **Shaders & Post-FX**).
 3. Select a `.slangp` preset (e.g., `crt-royale.slangp` or `crt-lottes.slangp` from `libretro/slang-shaders`), toggle **Feed 480p Resolution to CRT Shader**, and tune any exposed shader parameters live in the overlay.
+
+---
+
+## Command-Line Options & Performance Logging
+
+```text
+fzero-gx-pc [options]
+  -h, --help                                   Show help and exit
+  --boot                                       Auto-boot immediately on GUI start
+  --no-auto-boot                               Disable auto-boot on GUI start
+  --perf-log [csv_path]                        Start performance CSV logging on launch
+  --perf-spike-ms <ms>                         Override frametime spike threshold (default: 25.0 ms)
+  --headless-smoke                             Run headless subsystem smoke check
+  --headless-boot [rom] [frames] [flags...]    Boot game headlessly
+      --auto-advance                           Inject menu/race auto-advance inputs
+      --dump-gx-frame <N>                      Dump GX commands on frame N
+      --card-dir <dir>                         Override memory card directory
+      --perf-log [csv_path]                    Log headless frame metrics to CSV
+      --perf-spike-ms <ms>                     Override frametime spike threshold (ms)
+  --inspect-asset <rom> <fst_path>             Inspect a disc FST asset
+```
+
+### Capturing & Analyzing Performance Logs
+
+You can record per-frame performance logs (FPS, 1%/0.1% lows, frametime spikes, game CPU simulation time, GPU/VSync wait, Vulkan record/submit/present times, `Input->Present` & `Event->Present` latency, and GX draw/EFB counts) in any of three ways:
+
+1. **In-game Overlay (`F1` / `Guide` → Video & Aspect → Performance & Telemetry):** click **Start Performance CSV Logging** (or check **Auto-start Performance CSV Logging on Launch**).
+2. **Native CLI:** `./build/linux-debug/fzero-gx-pc --perf-log`
+3. **Flatpak CLI:** `flatpak run --user io.github.fzerogx.FZeroGXPC --perf-log`
+
+Logs are saved automatically to:
+- **Flatpak:** `~/.var/app/io.github.fzerogx.FZeroGXPC/data/fzero-gx-pc/logs/perf_YYYYMMDD_HHMMSS.csv`
+- **Native Linux:** `~/.local/share/fzero-gx-pc/logs/perf_YYYYMMDD_HHMMSS.csv`
+
+Analyze the latest log (or a specific file) with:
+```bash
+python3 tools/analyze_perf.py [path/to/perf.csv] [--top 10] [--spike-ms 20.0]
+```

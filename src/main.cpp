@@ -7,6 +7,7 @@
 #include "decomp_port/cheats_bridge.h"
 #include "core/config.hpp"
 #include "core/paths.hpp"
+#include "core/perf_logger.hpp"
 #include "core/shader_presets.hpp"
 #include "disc/asset_extractor.hpp"
 #include "disc/disc_image.hpp"
@@ -156,7 +157,10 @@ int run_headless_boot(const char* rom_path_override,
                       int max_frames,
                       bool auto_advance,
                       const std::vector<int>& dump_gx_frames,
-                      const char* card_dir_override) {
+                      const char* card_dir_override,
+                      bool enable_perf_log,
+                      const std::string& perf_log_path_override,
+                      float perf_spike_ms_override) {
     using namespace fzgx;
 #if defined(__linux__)
     install_crash_handler();
@@ -169,6 +173,26 @@ int run_headless_boot(const char* rom_path_override,
 
     AppConfig cfg;
     load_config(paths.config_file, cfg, &err);
+
+    PerfLogger perf;
+    perf.set_spike_threshold_ms(perf_spike_ms_override > 0.0f ? perf_spike_ms_override : cfg.perf_spike_threshold_ms);
+    if (enable_perf_log) {
+        const std::filesystem::path log_path = perf_log_path_override.empty()
+                                                   ? make_default_perf_log_path(paths.logs_dir)
+                                                   : std::filesystem::path(perf_log_path_override);
+        PerfSessionMetadata meta{};
+        meta.build_sha = FZGX_GIT_SHA;
+        meta.gpu_name = "Headless";
+        meta.present_mode = "Headless";
+        meta.shader_mode = "None";
+        meta.target_fps = 60;
+        std::string perf_err;
+        if (perf.start_logging(log_path, meta, &perf_err)) {
+            std::cout << "[perf] Logging headless frames to " << log_path << "\n";
+        } else {
+            std::cerr << "[perf] Warning: " << perf_err << "\n";
+        }
+    }
 
     const std::string rom_path =
         (rom_path_override && rom_path_override[0] != '\0') ? std::string(rom_path_override) : cfg.rom_path;
@@ -224,8 +248,31 @@ int run_headless_boot(const char* rom_path_override,
     int frames = 0;
     int16_t last_mode = -1;
     int16_t last_submode = -1;
-    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance, &dump_gx_frames] {
+    const auto headless_start_tp = std::chrono::steady_clock::now();
+    auto headless_last_tp = headless_start_tp;
+    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, &perf,
+                         headless_start_tp, &headless_last_tp, max_frames, auto_advance, &dump_gx_frames] {
         ++frames;
+        const auto now_tp = std::chrono::steady_clock::now();
+        const float frame_ms = std::chrono::duration<float, std::milli>(now_tp - headless_last_tp).count();
+        headless_last_tp = now_tp;
+        const double elapsed_s = std::chrono::duration<double>(now_tp - headless_start_tp).count();
+        if (perf.is_logging()) {
+            const auto gx_frame = global_gx_state().completed_frame();
+            PerfFrameSample s{};
+            s.frame_index = static_cast<uint64_t>(frames);
+            s.elapsed_seconds = elapsed_s;
+            s.game_frame = ::game_total_frame_count;
+            s.mode = ::mode_current;
+            s.submode = ::mode_current_submode;
+            s.is_interpolated = false;
+            s.frame_ms = frame_ms;
+            s.sim_ms = last_vi_game_sim_ms();
+            s.gx_draws = static_cast<uint32_t>(gx_frame.items.size());
+            s.gx_verts = static_cast<uint32_t>(gx_frame.vertices.size());
+            s.gx_efb_copies = gx_frame.efb_copy_count;
+            perf.record_frame(s);
+        }
         if (auto_advance) {
             PadState p{};
             p.connected = true;
@@ -339,6 +386,10 @@ int run_headless_boot(const char* rom_path_override,
             last_submode = cur_sub;
         }
         if (max_frames > 0 && frames >= max_frames) {
+            if (perf.is_logging()) {
+                const PerfStats st = perf.stop_logging();
+                std::cout << "[perf] Saved " << perf.active_log_path() << " | " << format_perf_summary(st) << "\n";
+            }
             const auto ast = audio.status();
             std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!"
                       << " (gx_fifo_errs=" << global_gx_state().fifo_error_count()
@@ -466,13 +517,16 @@ public:
              fzgx::DiscImage& disc,
              fzgx::SofdecPlayer& sofdec,
              fzgx::VulkanRenderer& renderer,
-             fzgx::OverlayUI& overlay)
+             fzgx::OverlayUI& overlay,
+             fzgx::PerfLogger& perf)
         : window_(window), config_(config), input_(input), audio_(audio), disc_(disc), sofdec_(sofdec),
-          renderer_(renderer), overlay_(overlay) {}
+          renderer_(renderer), overlay_(overlay), perf_(perf) {}
+
+    void set_game_running(bool running) { game_running_ = running; }
 
     // Returns false once the user asked to quit. `pace` applies the configured FPS cap; a
     // running game is paced by VIWaitForRetrace instead.
-    bool run_frame(bool pace) {
+    bool run_frame(bool pace, bool is_interpolated = false) {
         using namespace fzgx;
 
         const auto frame_start = std::chrono::steady_clock::now();
@@ -485,10 +539,25 @@ public:
         float pan_dy = 0.0f;
         float wheel_delta = 0.0f;
 
+        const uint64_t t_poll_start = SDL_GetTicksNS();
+        uint64_t earliest_input_event_ns = 0;
+
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             ImGui_ImplSDL3_ProcessEvent(&ev);
             input_.handle_sdl_event(ev);
+
+            if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP ||
+                ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+                ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION ||
+                ev.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || ev.type == SDL_EVENT_JOYSTICK_BUTTON_UP ||
+                ev.type == SDL_EVENT_JOYSTICK_AXIS_MOTION) {
+                if (ev.common.timestamp != 0 && ev.common.timestamp <= t_poll_start + 5'000'000ULL) {
+                    if (earliest_input_event_ns == 0 || ev.common.timestamp < earliest_input_event_ns) {
+                        earliest_input_event_ns = ev.common.timestamp;
+                    }
+                }
+            }
 
             if (ev.type == SDL_EVENT_QUIT) {
                 quit_ = true;
@@ -531,6 +600,8 @@ public:
 
         overlay_.tick_background_tasks();
         input_.poll(config_);
+        const uint64_t t_poll_end = SDL_GetTicksNS();
+        const float input_poll_ms = static_cast<float>(t_poll_end - t_poll_start) / 1'000'000.0f;
 
         if (!overlay_.is_overlay_open() && renderer_.gx_backend().has_scene()) {
             const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -588,6 +659,43 @@ public:
             elapsed_s,
             true);
 
+        const auto& diag = renderer_.diagnostics();
+        const uint64_t t_present = diag.last_present_done_ns != 0 ? diag.last_present_done_ns : SDL_GetTicksNS();
+        const float input_to_present_ms =
+            t_present >= t_poll_end ? static_cast<float>(t_present - t_poll_end) / 1'000'000.0f : 0.0f;
+        float event_to_present_ms = -1.0f;
+        if (earliest_input_event_ns != 0 && t_present >= earliest_input_event_ns) {
+            const float ev_ms = static_cast<float>(t_present - earliest_input_event_ns) / 1'000'000.0f;
+            if (ev_ms <= 500.0f) {
+                event_to_present_ms = ev_ms;
+            }
+        }
+
+        if (diag.last_frame_ms > 0.0f && diag.last_frame_ms < 1000.0f) {
+            PerfFrameSample sample{};
+            sample.frame_index = ++host_frame_index_;
+            sample.elapsed_seconds = elapsed_s;
+            sample.game_frame = game_running_ ? ::game_total_frame_count : 0u;
+            sample.mode = game_running_ ? ::mode_current : 0;
+            sample.submode = game_running_ ? ::mode_current_submode : 0;
+            sample.is_interpolated = is_interpolated;
+            sample.frame_ms = diag.last_frame_ms;
+            sample.sim_ms = (game_running_ && !is_interpolated) ? last_vi_game_sim_ms() : 0.0f;
+            sample.input_poll_ms = input_poll_ms;
+            sample.render_wait_ms = diag.last_wait_ms;
+            sample.render_record_ms = diag.last_record_ms;
+            sample.present_ms = diag.last_present_ms;
+            sample.input_to_present_ms = input_to_present_ms;
+            sample.event_to_present_ms = event_to_present_ms;
+            if (game_running_) {
+                const auto gx_frame = global_gx_state().completed_frame();
+                sample.gx_draws = static_cast<uint32_t>(gx_frame.items.size());
+                sample.gx_verts = static_cast<uint32_t>(gx_frame.vertices.size());
+                sample.gx_efb_copies = gx_frame.efb_copy_count;
+            }
+            perf_.record_frame(sample);
+        }
+
         if (pace && config_.target_fps > 0 && config_.vsync != VsyncMode::Fifo) {
             const auto target_dur = std::chrono::duration<double>(1.0 / static_cast<double>(config_.target_fps));
             const auto elapsed_frame = std::chrono::steady_clock::now() - frame_start;
@@ -607,10 +715,13 @@ private:
     fzgx::SofdecPlayer& sofdec_;
     fzgx::VulkanRenderer& renderer_;
     fzgx::OverlayUI& overlay_;
+    fzgx::PerfLogger& perf_;
     std::chrono::steady_clock::time_point start_tp_{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point last_tp_{start_tp_};
+    uint64_t host_frame_index_{0};
     uint64_t last_fmv_serial_{0};
     bool was_fmv_playing_{false};
+    bool game_running_{false};
     bool cursor_visible_{true};
     bool quit_{false};
 };
@@ -623,12 +734,13 @@ void run_game_boot(HostLoop& host,
                    fzgx::VulkanRenderer& renderer,
                    fzgx::OverlayUI& overlay,
                    const std::function<void()>& shutdown_app) {
+    host.set_game_running(true);
     overlay.set_game_running(true);
     overlay.set_boot_status({});
     renderer.gx_backend().set_external_live_active(true);
     fzgx::set_vi_retrace_hook([&host, &config, &shutdown_app] {
         fzgx::global_gx_state().set_interpolation_alpha(1.0f);
-        if (!host.run_frame(false)) {
+        if (!host.run_frame(false, false)) {
             shutdown_app();
             std::exit(0);
         }
@@ -648,7 +760,7 @@ void run_game_boot(HostLoop& host,
             return false;
         }
         fzgx::global_gx_state().set_interpolation_alpha(alpha);
-        if (!host.run_frame(true)) {
+        if (!host.run_frame(true, true)) {
             shutdown_app();
             std::exit(0);
         }
@@ -659,6 +771,7 @@ void run_game_boot(HostLoop& host,
     fzgx::set_vi_retrace_hook({});
     fzgx::global_gx_state().set_interpolation_alpha(1.0f);
     renderer.gx_backend().set_external_live_active(false);
+    host.set_game_running(false);
     overlay.set_game_running(false);
 
     std::string status;
@@ -683,6 +796,9 @@ void run_game_boot(HostLoop& host,
 int main(int argc, char* argv[]) {
     bool boot_on_start = false;
     bool allow_auto_boot = true;
+    bool cli_perf_log = false;
+    std::string cli_perf_log_path;
+    float cli_perf_spike_ms = 0.0f;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             std::cout
@@ -693,9 +809,13 @@ int main(int argc, char* argv[]) {
                 << "      --auto-advance                           Inject menu/race auto-advance inputs\n"
                 << "      --dump-gx-frame <N>                      Dump GX commands on frame N\n"
                 << "      --card-dir <dir>                         Override memory card directory\n"
+                << "      --perf-log [csv_path]                    Log per-frame performance metrics to CSV\n"
+                << "      --perf-spike-ms <ms>                     Override frametime spike threshold (ms)\n"
                 << "  --inspect-asset <rom> <fst_path>             Inspect a disc FST asset\n"
                 << "  --boot                                       Auto-boot immediately on GUI start\n"
-                << "  --no-auto-boot                               Disable auto-boot on GUI start\n";
+                << "  --no-auto-boot                               Disable auto-boot on GUI start\n"
+                << "  --perf-log [csv_path]                        Start performance CSV logging on GUI start\n"
+                << "  --perf-spike-ms <ms>                         Override frametime spike threshold (ms)\n";
             return 0;
         }
         if (std::strcmp(argv[i], "--headless-smoke") == 0) {
@@ -707,6 +827,9 @@ int main(int argc, char* argv[]) {
             bool auto_advance = false;
             std::vector<int> dump_gx_frames;
             const char* card_dir = nullptr;
+            bool hb_perf_log = cli_perf_log;
+            std::string hb_perf_path = cli_perf_log_path;
+            float hb_perf_spike_ms = cli_perf_spike_ms;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 rom = argv[++i];
             }
@@ -723,11 +846,21 @@ int main(int argc, char* argv[]) {
                 } else if (std::strcmp(argv[i + 1], "--card-dir") == 0 && i + 2 < argc) {
                     card_dir = argv[i + 2];
                     i += 2;
+                } else if (std::strcmp(argv[i + 1], "--perf-log") == 0) {
+                    hb_perf_log = true;
+                    ++i;
+                    if (i + 1 < argc && argv[i + 1][0] != '-') {
+                        hb_perf_path = argv[++i];
+                    }
+                } else if (std::strcmp(argv[i + 1], "--perf-spike-ms") == 0 && i + 2 < argc) {
+                    hb_perf_spike_ms = static_cast<float>(std::atof(argv[i + 2]));
+                    i += 2;
                 } else {
                     break;
                 }
             }
-            return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frames, card_dir);
+            return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frames, card_dir,
+                                     hb_perf_log, hb_perf_path, hb_perf_spike_ms);
         }
         if (std::strcmp(argv[i], "--inspect-asset") == 0 && i + 2 < argc) {
             return run_inspect_asset(argv[i + 1], argv[i + 2]);
@@ -737,6 +870,15 @@ int main(int argc, char* argv[]) {
         }
         if (std::strcmp(argv[i], "--no-auto-boot") == 0) {
             allow_auto_boot = false;
+        }
+        if (std::strcmp(argv[i], "--perf-log") == 0) {
+            cli_perf_log = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                cli_perf_log_path = argv[++i];
+            }
+        }
+        if (std::strcmp(argv[i], "--perf-spike-ms") == 0 && i + 1 < argc) {
+            cli_perf_spike_ms = static_cast<float>(std::atof(argv[++i]));
         }
     }
 
@@ -837,10 +979,39 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    OverlayUI overlay(window, paths, config, disc, card, input, audio, sofdec, renderer, allow_auto_boot);
-    HostLoop host(window, config, input, audio, disc, sofdec, renderer, overlay);
+    PerfLogger perf;
+    perf.set_spike_threshold_ms(cli_perf_spike_ms > 0.0f ? cli_perf_spike_ms : config.perf_spike_threshold_ms);
+    if (cli_perf_log || config.perf_logging_enabled) {
+        const auto& d = renderer.diagnostics();
+        PerfSessionMetadata meta{};
+        meta.build_sha = FZGX_GIT_SHA;
+        meta.gpu_name = d.gpu_name;
+        meta.present_mode = d.active_present_mode;
+        meta.shader_mode = to_string(config.shader_backend);
+        meta.internal_width = d.internal_width;
+        meta.internal_height = d.internal_height;
+        meta.swapchain_width = d.swapchain_width;
+        meta.swapchain_height = d.swapchain_height;
+        meta.target_fps = config.target_fps;
+        const std::filesystem::path log_path = cli_perf_log_path.empty()
+                                                   ? make_default_perf_log_path(paths.logs_dir)
+                                                   : std::filesystem::path(cli_perf_log_path);
+        std::string perf_err;
+        if (perf.start_logging(log_path, meta, &perf_err)) {
+            std::cout << "[perf] Logging performance metrics to " << log_path << "\n";
+        } else {
+            std::cerr << "[perf] Warning: " << perf_err << "\n";
+        }
+    }
+
+    OverlayUI overlay(window, paths, config, disc, card, input, audio, sofdec, renderer, perf, allow_auto_boot);
+    HostLoop host(window, config, input, audio, disc, sofdec, renderer, overlay, perf);
 
     const std::function<void()> shutdown_app = [&] {
+        if (perf.is_logging()) {
+            const PerfStats st = perf.stop_logging();
+            std::cout << "[perf] Saved " << perf.active_log_path() << " | " << format_perf_summary(st) << "\n";
+        }
         sofdec.close();
         audio.shutdown();
         save_config(paths.config_file, config);

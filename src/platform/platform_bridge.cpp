@@ -62,6 +62,12 @@ void set_vi_interp_hook(std::function<bool(float)> hook) {
     g_vi_interp_hook = std::move(hook);
 }
 
+static float g_last_vi_game_sim_ms = 0.0f;
+
+float last_vi_game_sim_ms() {
+    return g_last_vi_game_sim_ms;
+}
+
 static GciCardManager* mounted_card(int32_t slot) {
     if (!g_services.card || slot < 0 || slot > 1 || g_services.card->slot_dir(slot).empty()) {
         return nullptr;
@@ -85,7 +91,13 @@ void fzgx_vi_wait_for_retrace(void) {
     using clock = std::chrono::steady_clock;
     constexpr auto kNtscField = std::chrono::duration_cast<clock::duration>(std::chrono::nanoseconds(16'683'350));
     static clock::time_point next_retrace{};
+    static clock::time_point last_return_tp{};
+    static bool has_last_return = false;
     const auto now = clock::now();
+    if (has_last_return) {
+        fzgx::g_last_vi_game_sim_ms =
+            std::chrono::duration<float, std::milli>(now - last_return_tp).count();
+    }
     if (next_retrace <= now - kNtscField) {
         next_retrace = now + kNtscField; // first call, or fell more than a field behind: resync
     }
@@ -115,6 +127,8 @@ void fzgx_vi_wait_for_retrace(void) {
         std::this_thread::sleep_until(next_retrace);
     }
     next_retrace += kNtscField;
+    last_return_tp = clock::now();
+    has_last_return = true;
 }
 
 bool fzgx_dvd_exists(const char* fst_path) {

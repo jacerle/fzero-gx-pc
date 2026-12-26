@@ -63,13 +63,15 @@ AppPaths resolve_app_paths() {
     paths.assets_base_dir = paths.assets_dir / "base";
     paths.assets_arcade_hd_dir = paths.assets_dir / "arcade_hd";
     paths.assets_manifest_file = paths.assets_dir / "manifest.json";
+    paths.logs_dir = paths.data_dir / "logs";
     return paths;
 }
 
 bool ensure_app_directories(const AppPaths& paths, std::string* error_out) {
     std::error_code ec;
     for (const auto& dir : {paths.config_dir, paths.data_dir, paths.card_slot_a_dir,
-                            paths.card_slot_b_dir, paths.shaders_dir, paths.assets_dir}) {
+                            paths.card_slot_b_dir, paths.shaders_dir, paths.assets_dir,
+                            paths.logs_dir}) {
         if (!dir.empty()) {
             std::filesystem::create_directories(dir, ec);
             if (ec) {

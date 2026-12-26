@@ -166,6 +166,12 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
         out_config.pause_when_overlay_open =
             j.value("pause_when_overlay_open", out_config.pause_when_overlay_open);
         out_config.show_fps_hud = j.value("show_fps_hud", out_config.show_fps_hud);
+        out_config.show_detailed_perf_hud =
+            j.value("show_detailed_perf_hud", out_config.show_detailed_perf_hud);
+        out_config.perf_logging_enabled =
+            j.value("perf_logging_enabled", out_config.perf_logging_enabled);
+        out_config.perf_spike_threshold_ms =
+            std::clamp(j.value("perf_spike_threshold_ms", out_config.perf_spike_threshold_ms), 1.0f, 200.0f);
 
         if (j.contains("cheats") && j["cheats"].is_object()) {
             const auto& ch = j["cheats"];
@@ -292,6 +298,9 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
             {"overlay_hotkey", config.overlay_hotkey},
             {"pause_when_overlay_open", config.pause_when_overlay_open},
             {"show_fps_hud", config.show_fps_hud},
+            {"show_detailed_perf_hud", config.show_detailed_perf_hud},
+            {"perf_logging_enabled", config.perf_logging_enabled},
+            {"perf_spike_threshold_ms", config.perf_spike_threshold_ms},
             {"cheats", {
                 {"unlock_all_vehicles", config.cheats.unlock_all_vehicles},
                 {"unlock_all_parts", config.cheats.unlock_all_parts},

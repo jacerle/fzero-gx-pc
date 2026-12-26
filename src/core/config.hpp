@@ -122,6 +122,9 @@ struct AppConfig {
     std::string overlay_hotkey{"F1"};
     bool pause_when_overlay_open{true};
     bool show_fps_hud{true};
+    bool show_detailed_perf_hud{false};
+    bool perf_logging_enabled{false};
+    float perf_spike_threshold_ms{25.0f};
 
     // Cheats
     CheatSettings cheats{};

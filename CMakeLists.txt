@@ -208,6 +208,7 @@ endfunction()
 add_library(fzgx_core STATIC
     src/core/paths.cpp
     src/core/config.cpp
+    src/core/perf_logger.cpp
     src/core/shader_presets.cpp
     src/disc/sha1.cpp
     src/disc/disc_image.cpp

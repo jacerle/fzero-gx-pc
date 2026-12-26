@@ -64,6 +64,7 @@ OverlayUI::OverlayUI(SDL_Window* window,
                      AudioEngine& audio,
                      SofdecPlayer& sofdec,
                      VulkanRenderer& renderer,
+                     PerfLogger& perf,
                      bool allow_auto_boot)
     : window_(window),
       paths_(std::move(paths)),
@@ -73,7 +74,8 @@ OverlayUI::OverlayUI(SDL_Window* window,
       input_(input),
       audio_(audio),
       sofdec_(sofdec),
-      renderer_(renderer) {
+      renderer_(renderer),
+      perf_(perf) {
     refresh_asset_manifest();
     if (has_valid_base_assets(paths_, &asset_manifest_)) {
         if (try_mount_extracted_assets()) {
@@ -518,6 +520,26 @@ void OverlayUI::draw_hud_badge() {
         ImGui::Text("FPS: %.1f (%.2f ms) | GX %ux%u | %s | %s | [%s / Guide: Menu]",
                     d.current_fps, d.avg_frame_ms, d.internal_width, d.internal_height,
                     mode_lbl.c_str(), FZGX_GIT_SHA, config_.overlay_hotkey.c_str());
+        if (perf_.is_logging()) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.30f, 1.0f), "[REC]");
+        }
+        if (config_.show_detailed_perf_hud) {
+            const PerfStats rs = perf_.rolling_stats();
+            if (rs.event_sample_count > 0) {
+                ImGui::Text("1%%Low: %.1f | P99: %.2fms | In->Pres: %.2fms | Ev->Pres: %.2fms | Sim: %.2fms | Wait: %.2fms | Spikes: %llu",
+                            rs.one_percent_low_fps, rs.p99_frame_ms,
+                            rs.avg_input_to_present_ms, rs.avg_event_to_present_ms,
+                            rs.avg_sim_ms, rs.avg_render_wait_ms,
+                            static_cast<unsigned long long>(rs.spike_count));
+            } else {
+                ImGui::Text("1%%Low: %.1f | P99: %.2fms | In->Pres: %.2fms | Sim: %.2fms | Wait: %.2fms | Spikes: %llu",
+                            rs.one_percent_low_fps, rs.p99_frame_ms,
+                            rs.avg_input_to_present_ms,
+                            rs.avg_sim_ms, rs.avg_render_wait_ms,
+                            static_cast<unsigned long long>(rs.spike_count));
+            }
+        }
     }
     ImGui::End();
 }
@@ -1400,6 +1422,74 @@ void OverlayUI::tab_video_aspect() {
     if (!d.frame_time_history.empty()) {
         ImGui::PlotLines("Frame Time (ms)", d.frame_time_history.data(),
                          static_cast<int>(d.frame_time_history.size()), 0, nullptr, 0.0f, 33.3f, ImVec2(0, 70));
+    }
+
+    ImGui::SeparatorText("Performance & Telemetry");
+    const PerfStats rs = perf_.rolling_stats();
+    ImGui::Text("Rolling (last %llu frames): Avg %.1f FPS (%.2f ms) | 1%% Low: %.1f FPS | 0.1%% Low: %.1f FPS",
+                static_cast<unsigned long long>(rs.sample_count),
+                rs.avg_fps, rs.avg_frame_ms, rs.one_percent_low_fps, rs.point_one_percent_low_fps);
+    ImGui::Text("Frametime: P50 %.2f ms | P95 %.2f ms | P99 %.2f ms | Max %.2f ms | Spikes (>=%.1f ms): %llu",
+                rs.p50_frame_ms, rs.p95_frame_ms, rs.p99_frame_ms, rs.max_frame_ms,
+                rs.spike_threshold_ms, static_cast<unsigned long long>(rs.spike_count));
+    ImGui::Text("Stages: Game Sim %.2f ms | GPU/Fence Wait %.2f ms | Record/Submit %.2f ms | Present %.2f ms",
+                rs.avg_sim_ms, rs.avg_render_wait_ms, rs.avg_render_record_ms, rs.avg_present_ms);
+    if (rs.event_sample_count > 0) {
+        ImGui::Text("Latency: Input->Present %.2f ms (P99 %.2f ms, Max %.2f ms) | Event->Present %.2f ms (Max %.2f ms, n=%llu)",
+                    rs.avg_input_to_present_ms, rs.p99_input_to_present_ms, rs.max_input_to_present_ms,
+                    rs.avg_event_to_present_ms, rs.max_event_to_present_ms,
+                    static_cast<unsigned long long>(rs.event_sample_count));
+    } else {
+        ImGui::Text("Latency: Input->Present %.2f ms (P99 %.2f ms, Max %.2f ms) | Event->Present: (press a button/stick)",
+                    rs.avg_input_to_present_ms, rs.p99_input_to_present_ms, rs.max_input_to_present_ms);
+    }
+
+    if (ImGui::SliderFloat("Spike Threshold (ms)", &config_.perf_spike_threshold_ms, 8.0f, 50.0f, "%.1f ms")) {
+        perf_.set_spike_threshold_ms(config_.perf_spike_threshold_ms);
+        config_dirty_ = true;
+    }
+    if (ImGui::Checkbox("Detailed Performance HUD (1% Low, Latency, Spikes)", &config_.show_detailed_perf_hud)) {
+        config_dirty_ = true;
+    }
+    if (ImGui::Checkbox("Auto-start Performance CSV Logging on Launch", &config_.perf_logging_enabled)) {
+        config_dirty_ = true;
+    }
+
+    if (perf_.is_logging()) {
+        if (ImGui::Button("Stop Performance CSV Logging")) {
+            const PerfStats final_stats = perf_.stop_logging();
+            last_perf_summary_ = "Saved " + perf_.active_log_path().filename().string() + " | " + format_perf_summary(final_stats);
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.30f, 1.0f), "Recording (%llu frames, %llu spikes) -> %s",
+                           static_cast<unsigned long long>(perf_.session_frame_count()),
+                           static_cast<unsigned long long>(perf_.session_spike_count()),
+                           perf_.active_log_path().string().c_str());
+    } else {
+        if (ImGui::Button("Start Performance CSV Logging")) {
+            PerfSessionMetadata meta{};
+            meta.build_sha = FZGX_GIT_SHA;
+            meta.gpu_name = d.gpu_name;
+            meta.present_mode = d.active_present_mode;
+            meta.shader_mode = to_string(config_.shader_backend);
+            meta.internal_width = d.internal_width;
+            meta.internal_height = d.internal_height;
+            meta.swapchain_width = d.swapchain_width;
+            meta.swapchain_height = d.swapchain_height;
+            meta.target_fps = config_.target_fps;
+            std::string log_err;
+            const auto log_path = make_default_perf_log_path(paths_.logs_dir);
+            if (!perf_.start_logging(log_path, meta, &log_err)) {
+                error_banner_ = log_err;
+            } else {
+                last_perf_summary_.clear();
+            }
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Logs directory: %s", paths_.logs_dir.string().c_str());
+    }
+    if (!last_perf_summary_.empty()) {
+        ImGui::TextWrapped("%s", last_perf_summary_.c_str());
     }
 }
 
