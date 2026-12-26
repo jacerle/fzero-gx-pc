@@ -184,6 +184,14 @@ struct GxBlendState {
 
 GxBlendState gx_blend_state_from_mode(GxBlendMode mode);
 
+struct GxLight {
+    std::array<float, 4> color{0.0f, 0.0f, 0.0f, 0.0f};
+    std::array<float, 3> cos_att{1.0f, 0.0f, 0.0f};
+    std::array<float, 3> dist_att{1.0f, 0.0f, 0.0f};
+    std::array<float, 3> pos{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> dir{0.0f, 0.0f, 1.0f};
+};
+
 struct GxDrawCommand {
     uint32_t first_index{0};
     uint32_t index_count{0};
@@ -191,8 +199,16 @@ struct GxDrawCommand {
     std::array<float, 16> modelview{}; // column-major
     std::array<float, 16> normal_mat{};
     std::array<float, 4> mat_color{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, 4> mat_color1{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<float, 4> ambient_color{0.42f, 0.44f, 0.50f, 1.0f};
+    std::array<float, 4> ambient_color1{0.0f, 0.0f, 0.0f, 1.0f};
     std::array<float, 4> light_dir_intensity{0.45f, 0.78f, 0.42f, 1.0f};
+    std::array<uint32_t, 4> chan_ctrl{1u, 1u, 1u, 1u}; // COLOR0, COLOR1, ALPHA0, ALPHA1
+    std::array<GxLight, 8> lights{};
+    uint64_t lights_gen{0};
+    uint8_t num_chans{1};
+    bool use_xf_lighting{false};
+    bool vtx_has_color{true};
     GxTevConfig tev{};
     GxCullMode cull{GxCullMode::Back};
     GxBlendMode blend{GxBlendMode::Opaque};
@@ -209,6 +225,14 @@ struct GxDrawCommand {
     bool env_map_uv1{false};
     bool is_ortho{false};
 };
+
+// CPU reference evaluator for the 8-light GX XF lighting channels (COLOR0A0 & COLOR1A1).
+void evaluate_gx_lighting_cpu(const GxDrawCommand& draw,
+                              const std::array<float, 3>& view_pos,
+                              const std::array<float, 3>& view_normal,
+                              const std::array<float, 4>& vtx_color,
+                              std::array<float, 4>& out_ras0,
+                              std::array<float, 4>& out_ras1);
 
 struct GxEfbCopyCommand {
     uint32_t target_efb_id{0x10000u};
@@ -348,7 +372,13 @@ public:
         bool depth_write{true};
         GxCompare depth_func{GxCompare::LEqual};
         std::array<float, 4> mat_color{};
+        std::array<float, 4> mat_color1{};
         std::array<float, 4> ambient_color{};
+        std::array<float, 4> ambient_color1{};
+        std::array<uint32_t, 4> chan_ctrl{};
+        std::array<GxLight, 8> lights{};
+        uint8_t num_chans{1};
+        bool use_xf_lighting{false};
         std::array<float, 4> copy_clear_rgba{0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t copy_clear_z{0x00FFFFFFu};
         std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
@@ -426,8 +456,15 @@ private:
     GxCompare depth_func_{GxCompare::LEqual};
 
     std::array<float, 4> mat_color_{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, 4> mat_color1_{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<float, 4> ambient_color_{0.42f, 0.44f, 0.50f, 1.0f};
+    std::array<float, 4> ambient_color1_{0.0f, 0.0f, 0.0f, 1.0f};
     std::array<float, 4> light_dir_intensity_{0.45f, 0.78f, 0.42f, 1.0f};
+    std::array<uint32_t, 4> chan_ctrl_{1u, 1u, 1u, 1u};
+    std::array<GxLight, 8> lights_{};
+    uint64_t lights_gen_{0};
+    uint8_t num_chans_{1};
+    bool use_xf_lighting_{false};
     GxTevConfig tev_{};
     std::array<int32_t, 4> bound_tex_{-1, -1, -1, -1};
 

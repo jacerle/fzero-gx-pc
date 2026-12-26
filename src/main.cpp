@@ -280,6 +280,8 @@ int run_headless_boot(const char* rom_path_override,
                     GxStateProcessor::LiveTextureDesc desc{};
                     const bool found = global_gx_state().lookup_texture(d.tex_ids[0], desc);
                     const auto& st0 = d.tev.stages[0];
+                    const uint32_t c0 = d.chan_ctrl[0];
+                    const uint32_t lmask = ((c0 >> 2) & 0xFu) | (((c0 >> 11) & 0xFu) << 4);
                     std::cout << "  [" << idx_item << "] draw tex0=" << d.tex_ids[0]
                               << (found ? ("(" + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
                                            " fmt=" + std::to_string(desc.gx_fmt) + ")")
@@ -291,6 +293,9 @@ int run_headless_boot(const char* rom_path_override,
                               << " cu=" << (d.blend_state.color_update ? 1 : 0)
                               << " au=" << (d.blend_state.alpha_update ? 1 : 0)
                               << " acmp=" << static_cast<int>(d.tev.alpha_comp0) << "/" << static_cast<int>(d.tev.alpha_comp1)
+                              << " xf=" << (d.use_xf_lighting ? 1 : 0)
+                              << " lit=" << (((c0 >> 1) & 1u) != 0u ? 1 : 0)
+                              << " lmask=0x" << std::hex << lmask << std::dec
                               << " stages=" << d.tev.num_stages
                               << " st0(map=" << int(st0.tex_map)
                               << ",cin=" << int(st0.color_in[0]) << "," << int(st0.color_in[1]) << ","

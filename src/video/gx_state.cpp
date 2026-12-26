@@ -424,6 +424,123 @@ GxBlendState gx_blend_state_from_mode(GxBlendMode mode) {
     return st;
 }
 
+void evaluate_gx_lighting_cpu(const GxDrawCommand& draw,
+                              const std::array<float, 3>& view_pos,
+                              const std::array<float, 3>& view_normal,
+                              const std::array<float, 4>& vtx_color,
+                              std::array<float, 4>& out_ras0,
+                              std::array<float, 4>& out_ras1) {
+    auto dot3 = [](const std::array<float, 3>& a, const std::array<float, 3>& b) -> float {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto norm3 = [&](const std::array<float, 3>& v, const std::array<float, 3>& fallback) -> std::array<float, 3> {
+        const float len2 = dot3(v, v);
+        if (len2 > 1e-10f) {
+            const float inv = 1.0f / std::sqrt(len2);
+            return {v[0] * inv, v[1] * inv, v[2] * inv};
+        }
+        return fallback;
+    };
+
+    const std::array<float, 3> n = norm3(view_normal, {0.0f, 1.0f, 0.0f});
+
+    auto eval_light_factor = [&](uint32_t ctrl, const GxLight& l) -> float {
+        const uint32_t diff_fn = (ctrl >> 7) & 3u;
+        const bool attn_en = ((ctrl >> 9) & 1u) != 0u;
+        const bool attn_sel = ((ctrl >> 10) & 1u) != 0u;
+
+        if (attn_en && !attn_sel) {
+            // GX_AF_SPEC: specular highlight using light.dir (light dir) and light.pos (half-angle)
+            float s = 0.0f;
+            if (dot3(n, l.dir) >= 0.0f) {
+                const std::array<float, 3> h = norm3(l.pos, {0.0f, 0.0f, 1.0f});
+                s = std::max(0.0f, dot3(n, h));
+            }
+            const float c_att = std::max(0.0f, l.cos_att[0] + l.cos_att[1] * s + l.cos_att[2] * s * s);
+            const float d_att = l.dist_att[0] + l.dist_att[1] * s + l.dist_att[2] * s * s;
+            return c_att / std::max(d_att, 1e-6f);
+        }
+
+        const std::array<float, 3> lvec = {l.pos[0] - view_pos[0], l.pos[1] - view_pos[1], l.pos[2] - view_pos[2]};
+        const float dist2 = dot3(lvec, lvec);
+        const float dist = std::sqrt(dist2);
+        const std::array<float, 3> ldir = (dist > 1e-6f)
+                                              ? std::array<float, 3>{lvec[0] / dist, lvec[1] / dist, lvec[2] / dist}
+                                              : std::array<float, 3>{0.0f, 1.0f, 0.0f};
+        float diff = 1.0f;
+        if (diff_fn == 1u) {
+            diff = dot3(n, ldir);
+        } else if (diff_fn == 2u) {
+            diff = std::max(0.0f, dot3(n, ldir));
+        }
+
+        float att = 1.0f;
+        if (attn_en) {
+            const float cos_a = std::max(0.0f, dot3(ldir, l.dir));
+            const float c_att = std::max(0.0f, l.cos_att[0] + l.cos_att[1] * cos_a + l.cos_att[2] * cos_a * cos_a);
+            const float d_att = l.dist_att[0] + l.dist_att[1] * dist + l.dist_att[2] * dist2;
+            att = c_att / std::max(d_att, 1e-6f);
+        }
+        return att * diff;
+    };
+
+    auto eval_chan = [&](uint32_t ch) -> std::array<float, 4> {
+        const uint32_t c_ctrl = draw.chan_ctrl[ch];
+        const uint32_t a_ctrl = draw.chan_ctrl[ch + 2u];
+        const auto& mat_reg = (ch == 0u) ? draw.mat_color : draw.mat_color1;
+        const auto& amb_reg = (ch == 0u) ? draw.ambient_color : draw.ambient_color1;
+        const bool use_vtx_c = ((c_ctrl & 1u) != 0u) && draw.vtx_has_color;
+        const bool use_vtx_a = ((a_ctrl & 1u) != 0u) && draw.vtx_has_color;
+
+        std::array<float, 4> out{};
+        const std::array<float, 3> mat_rgb = use_vtx_c
+                                                 ? std::array<float, 3>{vtx_color[0], vtx_color[1], vtx_color[2]}
+                                                 : std::array<float, 3>{mat_reg[0], mat_reg[1], mat_reg[2]};
+        const float mat_a = use_vtx_a ? vtx_color[3] : mat_reg[3];
+
+        if (((c_ctrl >> 1) & 1u) != 0u) {
+            const bool amb_vtx = (((c_ctrl >> 6) & 1u) != 0u) && draw.vtx_has_color;
+            std::array<float, 3> lacc = amb_vtx
+                                            ? std::array<float, 3>{vtx_color[0], vtx_color[1], vtx_color[2]}
+                                            : std::array<float, 3>{amb_reg[0], amb_reg[1], amb_reg[2]};
+            const uint32_t mask = ((c_ctrl >> 2) & 0xFu) | (((c_ctrl >> 11) & 0xFu) << 4);
+            for (uint32_t i = 0; i < 8u; ++i) {
+                if ((mask & (1u << i)) == 0u) continue;
+                const float f = eval_light_factor(c_ctrl, draw.lights[i]);
+                lacc[0] += f * draw.lights[i].color[0];
+                lacc[1] += f * draw.lights[i].color[1];
+                lacc[2] += f * draw.lights[i].color[2];
+            }
+            out[0] = std::clamp(lacc[0], 0.0f, 1.0f) * mat_rgb[0];
+            out[1] = std::clamp(lacc[1], 0.0f, 1.0f) * mat_rgb[1];
+            out[2] = std::clamp(lacc[2], 0.0f, 1.0f) * mat_rgb[2];
+        } else {
+            out[0] = mat_rgb[0];
+            out[1] = mat_rgb[1];
+            out[2] = mat_rgb[2];
+        }
+
+        if (((a_ctrl >> 1) & 1u) != 0u) {
+            const bool amb_vtx = (((a_ctrl >> 6) & 1u) != 0u) && draw.vtx_has_color;
+            float lacc_a = amb_vtx ? vtx_color[3] : amb_reg[3];
+            const uint32_t mask = ((a_ctrl >> 2) & 0xFu) | (((a_ctrl >> 11) & 0xFu) << 4);
+            for (uint32_t i = 0; i < 8u; ++i) {
+                if ((mask & (1u << i)) == 0u) continue;
+                const float f = eval_light_factor(a_ctrl, draw.lights[i]);
+                lacc_a += f * draw.lights[i].color[3];
+            }
+            out[3] = std::clamp(lacc_a, 0.0f, 1.0f) * mat_a;
+        } else {
+            out[3] = mat_a;
+        }
+
+        return out;
+    };
+
+    out_ras0 = eval_chan(0u);
+    out_ras1 = eval_chan(1u);
+}
+
 GxStateProcessor::GxStateProcessor() {
     reset_state();
 }
@@ -495,8 +612,15 @@ void GxStateProcessor::reset_state() {
     depth_write_ = true;
     depth_func_ = GxCompare::LEqual;
     mat_color_ = {1.0f, 1.0f, 1.0f, 1.0f};
+    mat_color1_ = {1.0f, 1.0f, 1.0f, 1.0f};
     ambient_color_ = {0.42f, 0.44f, 0.50f, 1.0f};
+    ambient_color1_ = {0.0f, 0.0f, 0.0f, 1.0f};
     light_dir_intensity_ = {0.45f, 0.78f, 0.42f, 1.0f};
+    chan_ctrl_ = {1u, 1u, 1u, 1u};
+    lights_.fill(GxLight{});
+    lights_gen_ = 0;
+    num_chans_ = 1;
+    use_xf_lighting_ = false;
     tev_ = make_default_tev_config(true, true);
     bound_tex_ = {-1, -1, -1, -1};
     in_primitive_ = false;
@@ -749,8 +873,16 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     d.index_count = index_count;
     compute_mvp_and_mv(d.mvp, d.modelview, d.normal_mat, identity_mv);
     d.mat_color = mat_color_;
+    d.mat_color1 = mat_color1_;
     d.ambient_color = ambient_color_;
+    d.ambient_color1 = ambient_color1_;
     d.light_dir_intensity = light_dir_intensity_;
+    d.chan_ctrl = chan_ctrl_;
+    d.lights = lights_;
+    d.lights_gen = lights_gen_;
+    d.num_chans = num_chans_;
+    d.use_xf_lighting = use_xf_lighting_;
+    d.vtx_has_color = has_vtx_color;
     d.tev = tev_;
     d.cull = cull_;
     d.blend = blend_;
@@ -781,15 +913,22 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
             prev.has_viewport == d.has_viewport &&
             prev.has_scissor == d.has_scissor &&
             prev.has_vertex_color == d.has_vertex_color &&
+            prev.vtx_has_color == d.vtx_has_color &&
             prev.env_map_uv1 == d.env_map_uv1 &&
             prev.is_ortho == d.is_ortho &&
+            prev.use_xf_lighting == d.use_xf_lighting &&
+            prev.num_chans == d.num_chans &&
+            prev.chan_ctrl == d.chan_ctrl &&
+            prev.lights_gen == d.lights_gen &&
             prev.tex_ids == d.tex_ids &&
             prev.scissor == d.scissor &&
             prev.viewport == d.viewport &&
             prev.mvp == d.mvp &&
             prev.modelview == d.modelview &&
             prev.mat_color == d.mat_color &&
+            prev.mat_color1 == d.mat_color1 &&
             prev.ambient_color == d.ambient_color &&
+            prev.ambient_color1 == d.ambient_color1 &&
             std::memcmp(&prev.blend_state, &d.blend_state, sizeof(GxBlendState)) == 0 &&
             std::memcmp(&prev.tev, &d.tev, sizeof(GxTevConfig)) == 0) {
             prev.index_count += d.index_count;
@@ -1187,19 +1326,64 @@ void GxStateProcessor::apply_xf_register(uint16_t addr, uint32_t val) {
         }
     } else if (addr >= 0x0500u && addr < 0x0600u) { // XF Dual / Post-Transform Texture Matrix Memory
         xf_dual_mtx_mem_[addr - 0x0500u] = bits_to_f32(val);
+    } else if (addr >= 0x0600u && addr < 0x0680u) { // XF Hardware Lights 0..7 (16 words each)
+        const uint32_t light_idx = (addr - 0x0600u) >> 4;
+        const uint32_t field = (addr - 0x0600u) & 0xFu;
+        GxLight& l = lights_[light_idx];
+        switch (field) {
+        case 3u: // RGBA8 color
+            l.color[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
+            l.color[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
+            l.color[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
+            l.color[3] = static_cast<float>(val & 0xFFu) / 255.0f;
+            break;
+        case 4u: case 5u: case 6u:
+            l.cos_att[field - 4u] = bits_to_f32(val);
+            break;
+        case 7u: case 8u: case 9u:
+            l.dist_att[field - 7u] = bits_to_f32(val);
+            break;
+        case 10u: case 11u: case 12u:
+            l.pos[field - 10u] = bits_to_f32(val);
+            break;
+        case 13u: case 14u: case 15u:
+            l.dir[field - 13u] = bits_to_f32(val);
+            break;
+        default:
+            break;
+        }
+        ++lights_gen_;
+        use_xf_lighting_ = true;
+    } else if (addr == 0x1009u) { // NUMCOLORS
+        num_chans_ = static_cast<uint8_t>(val & 0x3u);
     } else if (addr == 0x100Au) { // AMBIENT0
         ambient_color_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
         ambient_color_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
         ambient_color_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
         ambient_color_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
+    } else if (addr == 0x100Bu) { // AMBIENT1
+        ambient_color1_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
+        ambient_color1_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
+        ambient_color1_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
+        ambient_color1_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
     } else if (addr == 0x100Cu) { // MATERIAL0
         mat_color_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
         mat_color_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
         mat_color_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
         mat_color_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
-    } else if (addr == 0x100Eu) { // COLOR0CNTRL
-        chan0_mat_src_vtx_ = (val & 1u) != 0;
-        tev_.enable_lighting = ((val >> 1) & 1u) != 0;
+    } else if (addr == 0x100Du) { // MATERIAL1
+        mat_color1_[0] = static_cast<float>((val >> 24) & 0xFFu) / 255.0f;
+        mat_color1_[1] = static_cast<float>((val >> 16) & 0xFFu) / 255.0f;
+        mat_color1_[2] = static_cast<float>((val >> 8) & 0xFFu) / 255.0f;
+        mat_color1_[3] = static_cast<float>(val & 0xFFu) / 255.0f;
+    } else if (addr >= 0x100Eu && addr <= 0x1011u) { // COLOR0CNTRL, COLOR1CNTRL, ALPHA0CNTRL, ALPHA1CNTRL
+        const uint32_t idx = addr - 0x100Eu;
+        chan_ctrl_[idx] = val;
+        if (idx == 0u) {
+            chan0_mat_src_vtx_ = (val & 1u) != 0u;
+            tev_.enable_lighting = ((val >> 1) & 1u) != 0u;
+        }
+        use_xf_lighting_ = true;
     } else if (addr == 0x1012u) { // DUALTEXTRANS
         xf_dual_tex_enable_ = (val & 1u) != 0u;
     } else if (addr == 0x1018u) { // MATRIXINDEX0
@@ -1715,7 +1899,13 @@ GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {
     s.depth_write = depth_write_;
     s.depth_func = depth_func_;
     s.mat_color = mat_color_;
+    s.mat_color1 = mat_color1_;
     s.ambient_color = ambient_color_;
+    s.ambient_color1 = ambient_color1_;
+    s.chan_ctrl = chan_ctrl_;
+    s.lights = lights_;
+    s.num_chans = num_chans_;
+    s.use_xf_lighting = use_xf_lighting_;
     s.copy_clear_rgba = copy_clear_rgba_;
     s.copy_clear_z = copy_clear_z_;
     s.viewport = viewport_;

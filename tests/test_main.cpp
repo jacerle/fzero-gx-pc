@@ -1209,6 +1209,20 @@ void test_gx_host_and_state_decoding() {
         assert(std::fabs(st.tev.fog_color[0] - (0x11 / 255.0f)) < 1e-3f);
         assert(st.copy_clear_z == 0x00123456u);
         assert(std::fabs(st.copy_clear_rgba[0] - (0x05 / 255.0f)) < 1e-3f);
+
+        // Verify real compiled GXLight.c -> GXWGFifo -> GxStateProcessor decoding
+        assert(st.use_xf_lighting);
+        assert(st.num_chans == 2u);
+        assert(std::fabs(st.ambient_color[0] - (0x30 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.mat_color[3] - (0x80 / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.lights[2].pos[1] - 250.0f) < 1e-3f);
+        assert(std::fabs(st.lights[2].dir[1] - 1.0f) < 1e-3f); // GXInitLightDir negates (0,-1,0) -> (0,+1,0)
+        assert(std::fabs(st.lights[2].color[0] - 1.0f) < 1e-3f);
+        assert(std::fabs(st.lights[2].color[1] - (0xAA / 255.0f)) < 1e-3f);
+        assert(std::fabs(st.lights[2].dist_att[1] - 0.001f) < 1e-5f);
+        assert(((st.chan_ctrl[0] >> 1) & 1u) == 1u); // COLOR0 lit
+        assert(((st.chan_ctrl[0] >> 2) & 0xFu) == 0x4u); // GX_LIGHT2
+        assert((st.chan_ctrl[2] & 3u) == 0u); // ALPHA0 mat_src=REG, unlit
     }
 
     // 2b. Shadowmap-style EFB clear (alpha=0), I4 copy_fmt, per-draw viewport/scissor,
@@ -1926,6 +1940,137 @@ void test_preinstalled_shader_presets(const std::filesystem::path& tmp) {
     assert(loaded.shader_backend == fzgx::ShaderBackendMode::Librashader);
 }
 
+void test_gx_xf_lighting() {
+    fzgx::GxStateProcessor gx;
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+
+    std::vector<uint8_t> fifo;
+    auto push_u32 = [&](uint32_t v) {
+        fifo.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+        fifo.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+        fifo.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        fifo.push_back(static_cast<uint8_t>(v & 0xFFu));
+    };
+    auto push_f32 = [&](float f) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        push_u32(bits);
+    };
+    auto push_xf1 = [&](uint16_t addr, uint32_t val) {
+        fifo.push_back(0x10u);
+        push_u32(static_cast<uint32_t>(addr));
+        push_u32(val);
+    };
+    auto push_xf_light = [&](uint32_t idx, uint32_t rgba,
+                             std::array<float, 3> cos_att, std::array<float, 3> dist_att,
+                             std::array<float, 3> pos, std::array<float, 3> dir) {
+        fifo.push_back(0x10u);
+        const uint32_t addr = 0x0600u + (idx & 7u) * 16u;
+        push_u32(addr | (15u << 16)); // 16 words (count - 1 = 15)
+        push_u32(0u);
+        push_u32(0u);
+        push_u32(0u);
+        push_u32(rgba);
+        for (float v : cos_att) push_f32(v);
+        for (float v : dist_att) push_f32(v);
+        for (float v : pos) push_f32(v);
+        for (float v : dir) push_f32(v);
+    };
+
+    // NUMCOLORS = 2
+    push_xf1(0x1009u, 2u);
+    // AMBIENT0 = (0.2, 0.2, 0.2, 1.0) = (51, 51, 51, 255)
+    push_xf1(0x100Au, 0x333333FFu);
+    // AMBIENT1 = (0, 0, 0, 1)
+    push_xf1(0x100Bu, 0x000000FFu);
+    // MATERIAL0 = (1.0, 0.5, 0.5, 0.5) = (255, 128, 128, 128)
+    push_xf1(0x100Cu, 0xFF808080u);
+    // MATERIAL1 = (1.0, 1.0, 1.0, 1.0)
+    push_xf1(0x100Du, 0xFFFFFFFFu);
+
+    // Light 0 (diffuse point/spot with Casino Palace-style gentle distance attenuation: k0=1, k1=0.001, k2=0)
+    push_xf_light(0u, 0xFF8000FFu, {1.0f, 0.0f, 0.0f}, {1.0f, 0.001f, 0.0f},
+                  {0.0f, 1000.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    // Light 5 (high-bit mask light in bits 11..14, no attenuation, blue)
+    push_xf_light(5u, 0x0000FFFFu, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+                  {0.0f, 10.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    // Light 7 (specular light for COLOR1: dir=(0,1,0), half-angle=(0,1,0), cos_att=(0,0,1), dist_att=(1,0,0))
+    push_xf_light(7u, 0xFFFFFFFFu, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f},
+                  {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+
+    // COLOR0CNTRL: mat_src=VTX(1), enable=1, mask=bit0|bit5, amb_src=REG(0), diff=CLAMP(2), attn=SPOT(attn_en=1, attn_sel=1)
+    const uint32_t c0_ctrl = 1u | (1u << 1) | (1u << 2) | (2u << 7) | (1u << 9) | (1u << 10) | ((1u << 1) << 11);
+    // ALPHA0CNTRL: mat_src=REG(0), enable=0 (independent alpha register sourcing, as in av_material_set_lit_channels)
+    const uint32_t a0_ctrl = 0u;
+    // COLOR1CNTRL: mat_src=REG(0), enable=1, mask=bit7, amb_src=REG(0), diff=NONE(0), attn=SPEC(attn_en=1, attn_sel=0)
+    const uint32_t c1_ctrl = (1u << 1) | (1u << 9) | ((1u << 3) << 11);
+    const uint32_t a1_ctrl = 0u;
+    push_xf1(0x100Eu, c0_ctrl);
+    push_xf1(0x100Fu, c1_ctrl);
+    push_xf1(0x1010u, a0_ctrl);
+    push_xf1(0x1011u, a1_ctrl);
+
+    assert(gx.submit_fifo_bytes(fifo));
+    const auto st = gx.decoded_state();
+    assert(st.use_xf_lighting);
+    assert(st.num_chans == 2u);
+    assert(st.chan_ctrl[0] == c0_ctrl);
+    assert(st.chan_ctrl[1] == c1_ctrl);
+    assert(st.chan_ctrl[2] == a0_ctrl);
+    assert(st.chan_ctrl[3] == a1_ctrl);
+    assert(std::abs(st.lights[0].pos[1] - 1000.0f) < 1e-4f);
+    assert(std::abs(st.lights[0].dist_att[1] - 0.001f) < 1e-6f);
+    assert(std::abs(st.lights[5].color[2] - 1.0f) < 1e-4f);
+
+    // Emit draw 1
+    gx.begin_primitive(0x90u, true, false);
+    gx.push_vertex({{0, 0, 0}, {0, 1, 0}, {1, 1, 1, 1}, {0, 0}, {}});
+    gx.push_vertex({{1, 0, 0}, {0, 1, 0}, {1, 1, 1, 1}, {1, 0}, {}});
+    gx.push_vertex({{0, 0, -1}, {0, 1, 0}, {1, 1, 1, 1}, {0, 1}, {}});
+    gx.end_primitive();
+
+    // Update Light 0 color -> must break draw coalescing via lights_gen
+    fifo.clear();
+    push_xf_light(0u, 0x00FF00FFu, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+                  {0.0f, 10.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    assert(gx.submit_fifo_bytes(fifo));
+    gx.begin_primitive(0x90u, true, false);
+    gx.push_vertex({{0, 0, 0}, {0, 1, 0}, {1, 1, 1, 1}, {0, 0}, {}});
+    gx.push_vertex({{1, 0, 0}, {0, 1, 0}, {1, 1, 1, 1}, {1, 0}, {}});
+    gx.push_vertex({{0, 0, -1}, {0, 1, 0}, {1, 1, 1, 1}, {0, 1}, {}});
+    gx.end_primitive();
+    gx.end_frame();
+
+    const auto& fr = gx.completed_frame();
+    assert(fr.items.size() == 2u);
+    const auto& d0 = fr.items[0].draw;
+    const auto& d1 = fr.items[1].draw;
+    assert(d0.lights_gen != d1.lights_gen);
+
+    // Verify CPU lighting evaluation on d0 at origin with upward normal (0, 1, 0):
+    // - Light 0 at y=1000 with k1=0.001 => d_att = 1 + 0.001*1000 = 2.0 => att = 0.5, diff = 1.0 => (0.5, 0.251, 0)
+    // - Light 5 at y=10 with no dist att => att = 1.0, diff = 1.0 => (0, 0, 1.0)
+    // - Ambient0 = (0.2, 0.2, 0.2) => lacc = (0.7, 0.451, 1.0 [clamped])
+    // - COLOR0 mat_src = VTX (1, 1, 1); ALPHA0 mat_src = REG (128/255 ~= 0.502), unlit
+    // - COLOR1 specular with Light 7: dot(N, dir)=1 >= 0, dot(N, H)=1 => c_att=1 => ras1.rgb=(1,1,1)
+    std::array<float, 4> ras0{}, ras1{};
+    fzgx::evaluate_gx_lighting_cpu(d0, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, ras0, ras1);
+    assert(std::abs(ras0[0] - 0.7f) < 0.01f);
+    assert(std::abs(ras0[1] - 0.451f) < 0.01f);
+    assert(std::abs(ras0[2] - 1.0f) < 0.01f);
+    assert(std::abs(ras0[3] - (128.0f / 255.0f)) < 0.01f);
+    assert(std::abs(ras1[0] - 1.0f) < 0.01f);
+    assert(std::abs(ras1[1] - 1.0f) < 0.01f);
+    assert(std::abs(ras1[2] - 1.0f) < 0.01f);
+
+    // Back-facing normal (0, -1, 0): CLAMP diffuse => 0 light contribution (ambient only), specular => 0
+    fzgx::evaluate_gx_lighting_cpu(d0, {0.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, ras0, ras1);
+    assert(std::abs(ras0[0] - 0.2f) < 0.01f);
+    assert(std::abs(ras0[1] - 0.2f) < 0.01f);
+    assert(std::abs(ras0[2] - 0.2f) < 0.01f);
+    assert(std::abs(ras1[0] - 0.0f) < 0.01f);
+}
+
 } // namespace
 
 int main() {
@@ -1957,6 +2102,7 @@ int main() {
     test_gx_live_texture_rebind_invalidation();
     test_gx_initial_clear_and_pnmtxidx();
     test_gx_texmtx_texgen_and_draw_coalescing();
+    test_gx_xf_lighting();
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();
     test_native_sdk(tmp);

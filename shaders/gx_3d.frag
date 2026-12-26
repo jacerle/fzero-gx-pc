@@ -5,17 +5,28 @@ layout(location = 1) in vec4 v_color;
 layout(location = 2) in vec2 v_uv0;
 layout(location = 3) in vec2 v_uv1;
 layout(location = 4) in float v_view_depth;
+layout(location = 5) in vec3 v_view_pos;
 
 layout(location = 0) out vec4 out_color;
+
+struct GxLightGpu {
+    vec4 color;
+    vec4 pos;
+    vec4 dir;
+    vec4 cos_att;
+    vec4 dist_att;
+};
 
 layout(set = 0, binding = 0) uniform GxCameraUbo {
     mat4 mvp;
     mat4 modelview;
     mat4 normal_mat;
     vec4 light_dir_intensity;
-    vec4 ambient_color;
-    vec4 mat_color;
-    uvec4 draw_flags;         // x: has_vtx_color, y: env_map_uv1, z: debug_mode, w: is_tex_preview
+    vec4 ambient_color[2];
+    vec4 mat_color[2];
+    uvec4 draw_flags;         // x: has_vtx_color, y: env_map_uv1, z: debug_mode, w: flags/dst_alpha
+    uvec4 chan_ctrl;          // x: COLOR0CNTRL, y: COLOR1CNTRL, z: ALPHA0CNTRL, w: ALPHA1CNTRL
+    GxLightGpu lights[8];
 } u_cam;
 
 layout(set = 0, binding = 1) uniform GxTevUbo {
@@ -120,6 +131,84 @@ bool eval_compare(float a, float ref_v, uint cmp) {
     return true;
 }
 
+float eval_gx_light_factor(uint ctrl, GxLightGpu l, vec3 n, vec3 view_pos) {
+    uint diff_fn = (ctrl >> 7) & 3u;
+    bool attn_en = ((ctrl >> 9) & 1u) != 0u;
+    bool attn_sel = ((ctrl >> 10) & 1u) != 0u;
+
+    if (attn_en && !attn_sel) {
+        // GX_AF_SPEC: specular highlight using light.dir (light dir) and light.pos (half-angle)
+        float s = 0.0;
+        if (dot(n, l.dir.xyz) >= 0.0) {
+            float hlen = length(l.pos.xyz);
+            vec3 h = (hlen > 1e-5) ? (l.pos.xyz / hlen) : vec3(0.0, 0.0, 1.0);
+            s = max(0.0, dot(n, h));
+        }
+        float c_att = max(0.0, l.cos_att.x + l.cos_att.y * s + l.cos_att.z * s * s);
+        float d_att = l.dist_att.x + l.dist_att.y * s + l.dist_att.z * s * s;
+        return c_att / max(d_att, 1e-6);
+    }
+
+    vec3 lvec = l.pos.xyz - view_pos;
+    float dist2 = dot(lvec, lvec);
+    float dist = sqrt(dist2);
+    vec3 ldir = (dist > 1e-6) ? (lvec / dist) : vec3(0.0, 1.0, 0.0);
+
+    float diff = 1.0;
+    if (diff_fn == 1u) {
+        diff = dot(n, ldir);
+    } else if (diff_fn == 2u) {
+        diff = max(0.0, dot(n, ldir));
+    }
+
+    float att = 1.0;
+    if (attn_en) {
+        float cos_a = max(0.0, dot(ldir, l.dir.xyz));
+        float c_att = max(0.0, l.cos_att.x + l.cos_att.y * cos_a + l.cos_att.z * cos_a * cos_a);
+        float d_att = l.dist_att.x + l.dist_att.y * dist + l.dist_att.z * dist2;
+        att = c_att / max(d_att, 1e-6);
+    }
+    return att * diff;
+}
+
+vec4 eval_gx_channel(uint ch, vec3 n, vec3 view_pos, bool vtx_has_color, bool viewer_lit) {
+    uint c_ctrl = (ch == 0u) ? u_cam.chan_ctrl.x : u_cam.chan_ctrl.y;
+    uint a_ctrl = (ch == 0u) ? u_cam.chan_ctrl.z : u_cam.chan_ctrl.w;
+    vec4 mat_reg = u_cam.mat_color[ch];
+    vec4 amb_reg = u_cam.ambient_color[ch];
+
+    vec3 mat_rgb = (((c_ctrl & 1u) != 0u) && vtx_has_color) ? v_color.rgb : mat_reg.rgb;
+    float mat_a = (((a_ctrl & 1u) != 0u) && vtx_has_color) ? v_color.a : mat_reg.a;
+
+    vec4 out_c;
+    if (viewer_lit && (((c_ctrl >> 1) & 1u) != 0u)) {
+        vec3 lacc = ((((c_ctrl >> 6) & 1u) != 0u) && vtx_has_color) ? v_color.rgb : amb_reg.rgb;
+        uint mask = ((c_ctrl >> 2) & 0xFu) | (((c_ctrl >> 11) & 0xFu) << 4);
+        for (uint i = 0u; i < 8u; ++i) {
+            if ((mask & (1u << i)) == 0u) continue;
+            float f = eval_gx_light_factor(c_ctrl, u_cam.lights[i], n, view_pos);
+            lacc += f * u_cam.lights[i].color.rgb;
+        }
+        out_c.rgb = clamp(lacc, vec3(0.0), vec3(1.0)) * mat_rgb;
+    } else {
+        out_c.rgb = mat_rgb;
+    }
+
+    if (viewer_lit && (((a_ctrl >> 1) & 1u) != 0u)) {
+        float lacc_a = ((((a_ctrl >> 6) & 1u) != 0u) && vtx_has_color) ? v_color.a : amb_reg.a;
+        uint mask = ((a_ctrl >> 2) & 0xFu) | (((a_ctrl >> 11) & 0xFu) << 4);
+        for (uint i = 0u; i < 8u; ++i) {
+            if ((mask & (1u << i)) == 0u) continue;
+            float f = eval_gx_light_factor(a_ctrl, u_cam.lights[i], n, view_pos);
+            lacc_a += f * u_cam.lights[i].color.a;
+        }
+        out_c.a = clamp(lacc_a, 0.0, 1.0) * mat_a;
+    } else {
+        out_c.a = mat_a;
+    }
+    return out_c;
+}
+
 void main() {
     if ((u_cam.draw_flags.w & 1u) != 0u) {
         vec4 t0 = texture(u_tex[0], v_uv0);
@@ -135,25 +224,40 @@ void main() {
         return;
     }
 
-    vec4 base = (u_cam.draw_flags.x != 0u) ? (v_color * u_cam.mat_color) : u_cam.mat_color;
-    if (debug_mode == 3u) {
-        out_color = base;
-        return;
-    }
-
     bool enable_tex = (u_tev.counts_and_alpha.w & 1u) != 0u;
     bool enable_lit = (u_tev.counts_and_alpha.w & 2u) != 0u && debug_mode == 0u;
     bool enable_fog = (u_tev.counts_and_alpha.w & 4u) != 0u && u_tev.counts_and_alpha.z != 0u;
+    bool viewer_lit = (u_tev.counts_and_alpha.w & 8u) != 0u && debug_mode == 0u;
+    bool use_xf_lighting = (u_cam.draw_flags.w & 4u) != 0u;
+    bool vtx_has_color = (u_cam.draw_flags.w & 8u) != 0u;
 
-    vec4 ras_lit = base;
-    if (enable_lit && u_cam.light_dir_intensity.w > 0.001) {
+    vec4 ras0;
+    vec4 ras1;
+    if (use_xf_lighting) {
         vec3 n = normalize(v_view_normal);
-        vec3 l = normalize(u_cam.light_dir_intensity.xyz);
-        float ndotl = max(dot(n, l), 0.0);
-        float hemi = 0.5 + 0.5 * n.y;
-        vec3 amb = mix(u_cam.ambient_color.rgb * 0.65, u_cam.ambient_color.rgb * 1.15, hemi);
-        vec3 lit = amb + vec3(0.85) * ndotl * u_cam.light_dir_intensity.w;
-        ras_lit.rgb *= clamp(lit, vec3(0.15), vec3(1.6));
+        ras0 = eval_gx_channel(0u, n, v_view_pos, vtx_has_color, viewer_lit);
+        ras1 = eval_gx_channel(1u, n, v_view_pos, vtx_has_color, viewer_lit);
+        if (debug_mode == 3u) {
+            out_color = ras0;
+            return;
+        }
+    } else {
+        vec4 base = (u_cam.draw_flags.x != 0u) ? (v_color * u_cam.mat_color[0]) : u_cam.mat_color[0];
+        if (debug_mode == 3u) {
+            out_color = base;
+            return;
+        }
+        ras0 = base;
+        if (enable_lit && u_cam.light_dir_intensity.w > 0.001) {
+            vec3 n = normalize(v_view_normal);
+            vec3 l = normalize(u_cam.light_dir_intensity.xyz);
+            float ndotl = max(dot(n, l), 0.0);
+            float hemi = 0.5 + 0.5 * n.y;
+            vec3 amb = mix(u_cam.ambient_color[0].rgb * 0.65, u_cam.ambient_color[0].rgb * 1.15, hemi);
+            vec3 lit = amb + vec3(0.85) * ndotl * u_cam.light_dir_intensity.w;
+            ras0.rgb *= clamp(lit, vec3(0.15), vec3(1.6));
+        }
+        ras1 = vec4(0.0);
     }
 
     vec4 regs[4] = vec4[4](
@@ -170,10 +274,12 @@ void main() {
 
         uint tex_map = sc.z & 0xFFu;
         uint tex_coord = (sc.z >> 8) & 0xFFu;
+        uint ras_chan = (sc.z >> 16) & 0xFFu;
         uint ras_sw = min(sc.w & 0xFFu, 3u);
         uint tex_sw = min((sc.w >> 8) & 0xFFu, 3u);
 
-        vec4 ras = apply_swap(ras_lit, u_tev.swap_tables[ras_sw]);
+        vec4 ras_raw = (ras_chan == 0u) ? ras0 : ((ras_chan == 1u) ? ras1 : vec4(0.0));
+        vec4 ras = apply_swap(ras_raw, u_tev.swap_tables[ras_sw]);
         vec4 tex = vec4(1.0);
         if (enable_tex && tex_map < 4u) {
             vec2 uv = (tex_coord == 1u) ? v_uv1 : v_uv0;

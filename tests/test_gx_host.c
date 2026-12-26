@@ -333,6 +333,10 @@ void fzgx_test_gx_end_to_end_setup(void) {
     GXColor k0 = {0x20, 0x40, 0x60, 0x80};
     GXColor fog_c = {0x11, 0x22, 0x33, 0xFF};
     GXColor clear_c = {0x05, 0x0A, 0x0F, 0xFF};
+    GXColor amb_c = {0x30, 0x40, 0x50, 0xFF};
+    GXColor mat_c = {0xE0, 0xD0, 0xC0, 0x80};
+    GXColor lt_c = {0xFF, 0xAA, 0x55, 0xFF};
+    GXLightObj lt_obj;
 
     GXInit(fifo_mem, sizeof(fifo_mem));
     fzgx_gx_begin_frame(640, 480, 4.0f / 3.0f);
@@ -342,6 +346,18 @@ void fzgx_test_gx_end_to_end_setup(void) {
     GXSetCurrentMtx(GX_PNMTX3);
     GXSetViewport(10.0f, 20.0f, 600.0f, 440.0f, 0.0f, 1.0f);
     GXSetScissor(12, 24, 580, 420);
+
+    GXInitLightPos(&lt_obj, 0.0f, 250.0f, 0.0f);
+    GXInitLightDir(&lt_obj, 0.0f, -1.0f, 0.0f);
+    GXInitLightColor(&lt_obj, lt_c);
+    GXInitLightSpot(&lt_obj, 0.0f, GX_SP_OFF);
+    GXInitLightDistAttn(&lt_obj, 1000.0f, 0.5f, GX_DA_GENTLE);
+    GXLoadLightObjImm(&lt_obj, GX_LIGHT2);
+    GXSetNumChans(2);
+    GXSetChanAmbColor(GX_COLOR0A0, amb_c);
+    GXSetChanMatColor(GX_COLOR0A0, mat_c);
+    GXSetChanCtrl(GX_COLOR0, TRUE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT2, GX_DF_CLAMP, GX_AF_SPOT);
+    GXSetChanCtrl(GX_ALPHA0, FALSE, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL, GX_DF_NONE, GX_AF_NONE);
 
     GXClearVtxDesc();
     GXSetVtxDesc(GX_VA_POS, GX_DIRECT);

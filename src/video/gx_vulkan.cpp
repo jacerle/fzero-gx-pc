@@ -18,16 +18,27 @@ constexpr uint32_t kMaxLiveMaterialDescriptors = 16384;
 constexpr VkDeviceSize kDynVboBytes = 16u * 1024u * 1024u;
 constexpr VkDeviceSize kDynIboBytes = 4u * 1024u * 1024u;
 
+struct alignas(16) GxLightGpu {
+    float color[4];
+    float pos[4];
+    float dir[4];
+    float cos_att[4];
+    float dist_att[4];
+};
+static_assert(sizeof(GxLightGpu) == 80);
+
 struct alignas(16) GxCameraUboGpu {
     float mvp[16];
     float modelview[16];
     float normal_mat[16];
     float light_dir_intensity[4];
-    float ambient_color[4];
-    float mat_color[4];
-    uint32_t draw_flags[4]; // x: has_vtx_color, y: env_map_uv1, z: debug_mode, w: is_tex_preview
+    float ambient_color[2][4];
+    float mat_color[2][4];
+    uint32_t draw_flags[4]; // x: has_vtx_color, y: env_map_uv1, z: debug_mode, w: flags/dst_alpha
+    uint32_t chan_ctrl[4];  // x: COLOR0, y: COLOR1, z: ALPHA0, w: ALPHA1
+    GxLightGpu lights[8];
 };
-static_assert(sizeof(GxCameraUboGpu) == 256);
+static_assert(sizeof(GxCameraUboGpu) == 944);
 
 struct alignas(16) GxTevUboGpu {
     uint32_t counts_and_alpha[4]; // x: num_stages, y: comp0|(comp1<<4)|(op<<8), z: fog_type, w: flags
@@ -61,6 +72,7 @@ void pack_tev_ubo(const GxTevConfig& cfg,
     if (cfg.enable_textures && viewer_textures) flags |= 1u;
     if (cfg.enable_lighting && viewer_lighting) flags |= 2u;
     if (cfg.enable_fog && viewer_fog) flags |= 4u;
+    if (viewer_lighting) flags |= 8u;
     out.counts_and_alpha[3] = flags;
 
     out.alpha_refs_fog[0] = cfg.alpha_ref0;
@@ -1660,15 +1672,37 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             std::memcpy(cam.modelview, d.modelview.data(), sizeof(cam.modelview));
             std::memcpy(cam.normal_mat, d.normal_mat.data(), sizeof(cam.normal_mat));
             std::memcpy(cam.light_dir_intensity, d.light_dir_intensity.data(), sizeof(cam.light_dir_intensity));
-            std::memcpy(cam.ambient_color, d.ambient_color.data(), sizeof(cam.ambient_color));
-            std::memcpy(cam.mat_color, d.mat_color.data(), sizeof(cam.mat_color));
+            std::memcpy(cam.ambient_color[0], d.ambient_color.data(), sizeof(cam.ambient_color[0]));
+            std::memcpy(cam.ambient_color[1], d.ambient_color1.data(), sizeof(cam.ambient_color[1]));
+            std::memcpy(cam.mat_color[0], d.mat_color.data(), sizeof(cam.mat_color[0]));
+            std::memcpy(cam.mat_color[1], d.mat_color1.data(), sizeof(cam.mat_color[1]));
+            std::memcpy(cam.chan_ctrl, d.chan_ctrl.data(), sizeof(cam.chan_ctrl));
+            for (size_t li = 0; li < 8; ++li) {
+                const auto& l = d.lights[li];
+                std::memcpy(cam.lights[li].color, l.color.data(), sizeof(cam.lights[li].color));
+                cam.lights[li].pos[0] = l.pos[0];
+                cam.lights[li].pos[1] = l.pos[1];
+                cam.lights[li].pos[2] = l.pos[2];
+                cam.lights[li].dir[0] = l.dir[0];
+                cam.lights[li].dir[1] = l.dir[1];
+                cam.lights[li].dir[2] = l.dir[2];
+                cam.lights[li].cos_att[0] = l.cos_att[0];
+                cam.lights[li].cos_att[1] = l.cos_att[1];
+                cam.lights[li].cos_att[2] = l.cos_att[2];
+                cam.lights[li].dist_att[0] = l.dist_att[0];
+                cam.lights[li].dist_att[1] = l.dist_att[1];
+                cam.lights[li].dist_att[2] = l.dist_att[2];
+            }
             cam.draw_flags[0] = d.has_vertex_color ? 1u : 0u;
             cam.draw_flags[1] = d.env_map_uv1 ? 1u : 0u;
             cam.draw_flags[2] = static_cast<uint32_t>(viewer_.shading_mode);
             const bool override_alpha = d.blend_state.dst_alpha_enable && !blend_uses_src_alpha(d.blend_state);
-            cam.draw_flags[3] = override_alpha
-                                    ? (2u | (static_cast<uint32_t>(d.blend_state.dst_alpha) << 8))
-                                    : 0u;
+            uint32_t wflags = override_alpha
+                                  ? (2u | (static_cast<uint32_t>(d.blend_state.dst_alpha) << 8))
+                                  : 0u;
+            if (d.use_xf_lighting) wflags |= 4u;
+            if (d.vtx_has_color) wflags |= 8u;
+            cam.draw_flags[3] = wflags;
             std::memcpy(static_cast<uint8_t*>(cam_ubos_[fi].mapped) + cam_off, &cam, sizeof(cam));
         }
         if (tev_ubos_[fi].mapped) {
@@ -1915,11 +1949,11 @@ void GxVulkanBackend::record_gma_frame_commands(VkCommandBuffer cmd,
                     cam.light_dir_intensity[1] = 0.78f;
                     cam.light_dir_intensity[2] = 0.42f;
                     cam.light_dir_intensity[3] = viewer_.lighting_enabled ? 1.0f : 0.0f;
-                    cam.ambient_color[0] = 0.42f;
-                    cam.ambient_color[1] = 0.44f;
-                    cam.ambient_color[2] = 0.50f;
-                    cam.ambient_color[3] = 1.0f;
-                    std::memcpy(cam.mat_color, sm.material_rgba.data(), sizeof(cam.mat_color));
+                    cam.ambient_color[0][0] = 0.42f;
+                    cam.ambient_color[0][1] = 0.44f;
+                    cam.ambient_color[0][2] = 0.50f;
+                    cam.ambient_color[0][3] = 1.0f;
+                    std::memcpy(cam.mat_color[0], sm.material_rgba.data(), sizeof(cam.mat_color[0]));
                     cam.draw_flags[0] = sm.has_vertex_color ? 1u : 0u;
                     cam.draw_flags[1] = sm.env_map_uv1 ? 1u : 0u;
                     cam.draw_flags[2] = static_cast<uint32_t>(viewer_.shading_mode);
