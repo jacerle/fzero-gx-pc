@@ -162,3 +162,19 @@ void fzgx_force_course_override(int course_id) {
         game_race_state.course_id = (u8)course_id;
     }
 }
+
+static bool s_forced_mode_applied = false;
+
+void fzgx_force_mode_reset(void) {
+    s_forced_mode_applied = false;
+}
+
+void fzgx_force_mode_override(int mode_id) {
+    if (mode_id < 0 || mode_id > MD_ERRORDISP || s_forced_mode_applied) {
+        return;
+    }
+    if (mode_current == MD_TITLE) {
+        mode_next = (s16)mode_id;
+        s_forced_mode_applied = true;
+    }
+}

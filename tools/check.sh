@@ -47,7 +47,11 @@ else
 fi
 
 cmake --build --preset "$PRESET"
-if [[ "$PRESET" == "linux-debug" ]]; then
+if [[ "$PRESET" == "linux-asan" ]]; then
+    export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+    export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1}"
+fi
+if [[ "$PRESET" == "linux-debug" || "$PRESET" == "linux-asan" ]]; then
     ctest --preset "$PRESET" --output-on-failure
 else
     ctest --test-dir "$BUILD_DIR" --output-on-failure

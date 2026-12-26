@@ -26,6 +26,10 @@ void fzgx_cheats_reset_snapshots(void);
 /* Forces Grand Prix/Race course_id when > 0 (for automated course repro/profiling). */
 void fzgx_force_course_override(int course_id);
 
+/* Force one-shot game mode transition once MD_TITLE is reached (-1 = disabled). */
+void fzgx_force_mode_override(int mode_id);
+void fzgx_force_mode_reset(void);
+
 #ifdef __cplusplus
 }
 #endif

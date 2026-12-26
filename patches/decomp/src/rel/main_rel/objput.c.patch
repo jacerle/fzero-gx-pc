@@ -1,0 +1,12 @@
+--- a/src/rel/main_rel/objput.c
++++ b/src/rel/main_rel/objput.c
+@@ -79,7 +79,8 @@
+ f32 objput_cull_radius_scale;
+ ObjPutState objput_state;
+ ObjPutTexMtxState objput_tex_mtx_state;
+-u8 objput_file_handle[100];
++/* fzgx-pc: holds a 64-bit LoadHandle (DVDFileInfo grew past 100 bytes on x86_64). */
++u8 objput_file_handle[256] __attribute__((aligned(8)));
+ 
+ static inline void objput_init_state(ObjPutState *state) {
+     memset(state, 0, sizeof(ObjPutState));
