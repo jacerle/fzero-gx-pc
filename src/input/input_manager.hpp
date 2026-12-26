@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,12 @@ struct PadState {
     float norm_trigger_r{0.0f};
 };
 
-// Pure helper for stick radial deadzone/outer gate and dual-stage L/R trigger calibration.
+constexpr size_t kNumGcButtons = 12;
+constexpr int kButtonMapDefault = -1;
+constexpr int kButtonMapUnbound = -2;
+
+// Pure helper for stick radial deadzone/outer gate, response curve, sensitivity,
+// and dual-stage L/R trigger calibration.
 void shape_stick(float raw_x,
                  float raw_y,
                  float deadzone,
@@ -53,7 +59,9 @@ void shape_stick(float raw_x,
                  float& out_norm_x,
                  float& out_norm_y,
                  int8_t& out_gc_x,
-                 int8_t& out_gc_y);
+                 int8_t& out_gc_y,
+                 float sensitivity = 1.0f,
+                 float response_curve = 1.0f);
 
 void shape_trigger(float raw_val,
                    float analog_deadzone,
@@ -63,7 +71,11 @@ void shape_trigger(float raw_val,
                    bool& out_digital_click);
 
 const char* gc_button_name(size_t index);
+const char* gc_button_action_hint(size_t index);
 uint16_t gc_button_bit(size_t index);
+SDL_GamepadButton gc_default_sdl_button(size_t index);
+SDL_GamepadButton resolve_mapped_sdl_button(const ControllerPortConfig& pc, size_t index);
+const char* sdl_gamepad_button_label(SDL_GamepadButton button);
 
 class IInputProvider {
 public:
@@ -87,6 +99,11 @@ public:
     std::vector<std::string> connected_device_names() const;
     bool overlay_chord_triggered();
 
+    void begin_button_capture();
+    void cancel_button_capture();
+    bool is_capturing_button() const { return capturing_button_; }
+    std::optional<SDL_GamepadButton> take_captured_button();
+
 private:
     struct OpenPad {
         SDL_JoystickID id{0};
@@ -104,6 +121,8 @@ private:
     std::vector<OpenPad> open_pads_;
     std::array<PortRumbleState, 4> port_rumble_{};
     bool prev_chord_held_{false};
+    bool capturing_button_{false};
+    std::optional<SDL_GamepadButton> captured_button_{};
 };
 
 // Future WUP-028 GameCube USB Adapter provider (libusb) behind IInputProvider.
@@ -133,6 +152,11 @@ public:
     const std::array<PadState, 4>& all_ports() const { return ports_; }
     std::vector<std::string> connected_device_names() const;
     bool poll_overlay_gamepad_toggle();
+
+    void begin_button_capture();
+    void cancel_button_capture();
+    bool is_capturing_button() const;
+    std::optional<SDL_GamepadButton> take_captured_button();
 
 private:
     std::unique_ptr<SdlInputProvider> sdl_provider_;

@@ -39,8 +39,14 @@ public:
 
     bool is_overlay_open() const { return overlay_open_; }
     bool is_menu_visible() const { return overlay_open_ || show_asset_setup_; }
-    void set_overlay_open(bool open) { overlay_open_ = open; }
-    void toggle_overlay() { overlay_open_ = !overlay_open_; }
+    void set_overlay_open(bool open) {
+        overlay_open_ = open;
+        if (!open && rebinding_button_idx_ >= 0) {
+            rebinding_button_idx_ = -1;
+            input_.cancel_button_capture();
+        }
+    }
+    void toggle_overlay() { set_overlay_open(!overlay_open_); }
 
     bool should_quit() const { return quit_requested_; }
 
@@ -156,6 +162,7 @@ private:
     std::string pending_libra_lib_pick_;
 
     int selected_port_{0};
+    int rebinding_button_idx_{-1};
 };
 
 } // namespace fzgx

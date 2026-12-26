@@ -4,7 +4,7 @@
 
 - Build, test, and smoke-check (also enforces `-Werror` on port code and a clean decomp tree): `./tools/check.sh`.
 - Headless game boot & GX frame dump (reproduces menu/race crashes and inspects live `GxCommandItem`s): `XDG_DATA_HOME=~/.var/app/io.github.fzerogx.FZeroGXPC/data ./build/linux-debug/fzero-gx-pc --headless-boot "" <frames> --auto-advance [--dump-gx-frame <N>]` (extracted retail FST assets live under `.../data/fzero-gx-pc/assets/base/` with lowercase filenames).
-- Flatpak crash symbolization: `coredumpctl info <pid>` offsets map against `build/flatpak-build/files/lib/debug/bin/fzero-gx-pc.debug` via `addr2line -e <debug> -f -C -i <offsets>`.
+- Flatpak crash symbolization: `coredumpctl info <pid>` offsets map against `build/flatpak-build/files/lib/debug/bin/fzero-gx-pc.debug` via `eu-addr2line -e <debug> -f -C -i <offsets>` (use `eu-addr2line` for DWARF5 `.debug_rnglists` line numbers).
 - Flatpak bundle build (Freedesktop 26.08): `./tools/build_flatpak.sh` (logs to `build/flatpak-build.log`, auto-reinstalls an existing `--user` install unless `--no-install` is passed; pass `--user` or `--system` explicitly when invoking `flatpak run`).
 - Link-symbol burndown across all 19 `libfzgx_*.a` archives: `python3 tools/link_audit.py [--category gx|audio|other|all]`.
 

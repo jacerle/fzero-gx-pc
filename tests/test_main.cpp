@@ -536,6 +536,11 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     cfg.fsr_enabled = true;
     cfg.fsr_sharpness = 0.88f;
     cfg.controllers[0].trigger_digital_threshold = 0.78f;
+    cfg.controllers[0].stick_sensitivity = 0.75f;
+    cfg.controllers[0].stick_response_curve = 1.60f;
+    cfg.controllers[0].cstick_sensitivity = 1.25f;
+    cfg.controllers[0].button_map[3] = static_cast<int>(SDL_GAMEPAD_BUTTON_EAST);
+    cfg.controllers[0].button_map[6] = fzgx::kButtonMapUnbound;
 
     assert(fzgx::save_config(cfg_path, cfg));
 
@@ -562,6 +567,11 @@ void test_config_roundtrip(const std::filesystem::path& tmp) {
     assert(loaded.fsr_enabled == true);
     assert(std::fabs(loaded.fsr_sharpness - 0.88f) < 1e-4f);
     assert(std::fabs(loaded.controllers[0].trigger_digital_threshold - 0.78f) < 1e-4f);
+    assert(std::fabs(loaded.controllers[0].stick_sensitivity - 0.75f) < 1e-4f);
+    assert(std::fabs(loaded.controllers[0].stick_response_curve - 1.60f) < 1e-4f);
+    assert(std::fabs(loaded.controllers[0].cstick_sensitivity - 1.25f) < 1e-4f);
+    assert(loaded.controllers[0].button_map[3] == static_cast<int>(SDL_GAMEPAD_BUTTON_EAST));
+    assert(loaded.controllers[0].button_map[6] == fzgx::kButtonMapUnbound);
 }
 
 void test_input_calibration_math() {
@@ -586,6 +596,31 @@ void test_input_calibration_math() {
     // Full pull triggers digital click
     fzgx::shape_trigger(0.90f, 0.05f, 0.85f, nt, ga, click);
     assert(ga > 220 && click);
+
+    // Sensitivity < 1.0 reduces deflection; sensitivity > 1.0 saturates earlier
+    fzgx::shape_stick(0.95f, 0.0f, 0.15f, 0.95f, nx, ny, gx, gy, 0.50f, 1.0f);
+    assert(std::fabs(nx - 0.50f) < 1e-3f && gx == 64);
+    fzgx::shape_stick(0.55f, 0.0f, 0.15f, 0.95f, nx, ny, gx, gy, 2.0f, 1.0f);
+    assert(std::fabs(nx - 1.0f) < 1e-3f && gx == 127);
+
+    // Response curve > 1.0 softens mid-stick while preserving full deflection at outer gate
+    float nx_lin = 0.0f, ny_lin = 0.0f;
+    int8_t gx_lin = 0, gy_lin = 0;
+    fzgx::shape_stick(0.55f, 0.0f, 0.15f, 0.95f, nx_lin, ny_lin, gx_lin, gy_lin, 1.0f, 1.0f);
+    fzgx::shape_stick(0.55f, 0.0f, 0.15f, 0.95f, nx, ny, gx, gy, 1.0f, 2.0f);
+    assert(nx < nx_lin && std::fabs(nx - 0.25f) < 1e-3f);
+    fzgx::shape_stick(0.95f, 0.0f, 0.15f, 0.95f, nx, ny, gx, gy, 1.0f, 2.0f);
+    assert(gx == 127);
+
+    // Button remapping resolution: default, custom remap, explicit unbind, out-of-range
+    fzgx::ControllerPortConfig pc{};
+    pc.button_map.assign(fzgx::kNumGcButtons, fzgx::kButtonMapDefault);
+    assert(fzgx::resolve_mapped_sdl_button(pc, 3) == SDL_GAMEPAD_BUTTON_NORTH); // GC Y default
+    pc.button_map[3] = static_cast<int>(SDL_GAMEPAD_BUTTON_EAST);
+    assert(fzgx::resolve_mapped_sdl_button(pc, 3) == SDL_GAMEPAD_BUTTON_EAST);  // Boost remapped to Xbox B
+    pc.button_map[6] = fzgx::kButtonMapUnbound;
+    assert(fzgx::resolve_mapped_sdl_button(pc, 6) == SDL_GAMEPAD_BUTTON_INVALID); // Explicitly unbound
+    assert(fzgx::resolve_mapped_sdl_button(pc, 99) == SDL_GAMEPAD_BUTTON_INVALID);
 }
 
 void test_rumble_limiter() {

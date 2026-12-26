@@ -1579,9 +1579,17 @@ void OverlayUI::tab_shaders() {
 
 void OverlayUI::tab_controllers() {
     const char* port_names[] = {"Port 1", "Port 2", "Port 3", "Port 4"};
-    ImGui::Combo("GameCube Port", &selected_port_, port_names, 4);
+    if (ImGui::Combo("GameCube Port", &selected_port_, port_names, 4)) {
+        if (rebinding_button_idx_ >= 0) {
+            rebinding_button_idx_ = -1;
+            input_.cancel_button_capture();
+        }
+    }
 
     auto& pc = config_.controllers[static_cast<size_t>(selected_port_)];
+    if (pc.button_map.size() < kNumGcButtons) {
+        pc.button_map.resize(kNumGcButtons, kButtonMapDefault);
+    }
     const auto& state = input_.port_state(selected_port_);
 
     if (ImGui::Checkbox("Port Enabled", &pc.enabled)) config_dirty_ = true;
@@ -1607,30 +1615,242 @@ void OverlayUI::tab_controllers() {
         ImGui::EndCombo();
     }
 
-    ImGui::SeparatorText("Analog Calibration (F-Zero GX Precision)");
+    ImGui::SeparatorText("Analog Calibration & Sensitivity");
+    if (ImGui::SliderFloat("Main Stick Sensitivity", &pc.stick_sensitivity, 0.25f, 2.00f, "%.2fx")) {
+        config_dirty_ = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Scales analog stick deflection. Lower (< 1.0) softens twitchy steering; higher (> 1.0) reaches full turn earlier.");
+    }
+    if (ImGui::SliderFloat("Main Stick Response Curve", &pc.stick_response_curve, 0.50f, 2.50f, "%.2f")) {
+        config_dirty_ = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("1.00 = Linear. Higher (> 1.0) gives finer control near center while still reaching 100%% steering at full tilt.");
+    }
     if (ImGui::SliderFloat("Main Stick Deadzone", &pc.stick_deadzone, 0.0f, 0.40f)) config_dirty_ = true;
     if (ImGui::SliderFloat("Main Stick Outer Gate", &pc.stick_outer_gate, 0.65f, 1.15f)) config_dirty_ = true;
     if (ImGui::SliderFloat("C-Stick Deadzone", &pc.cstick_deadzone, 0.0f, 0.40f)) config_dirty_ = true;
+    if (ImGui::SliderFloat("C-Stick Sensitivity", &pc.cstick_sensitivity, 0.25f, 2.00f, "%.2fx")) {
+        config_dirty_ = true;
+    }
     if (ImGui::SliderFloat("L/R Analog Deadzone", &pc.trigger_analog_deadzone, 0.0f, 0.30f)) config_dirty_ = true;
     if (ImGui::SliderFloat("L/R Full-Click Threshold", &pc.trigger_digital_threshold, 0.30f, 1.0f)) config_dirty_ = true;
+    if (ImGui::Button("Reset Calibration")) {
+        pc.stick_deadzone = 0.12f;
+        pc.stick_outer_gate = 0.95f;
+        pc.stick_sensitivity = 1.0f;
+        pc.stick_response_curve = 1.0f;
+        pc.cstick_deadzone = 0.15f;
+        pc.cstick_sensitivity = 1.0f;
+        pc.trigger_analog_deadzone = 0.05f;
+        pc.trigger_digital_threshold = 0.85f;
+        config_dirty_ = true;
+    }
+    ImGui::SameLine();
     if (ImGui::Checkbox("Rumble Enabled", &pc.rumble_enabled)) config_dirty_ = true;
     ImGui::SameLine();
     if (ImGui::Button("Test Rumble")) {
         input_.test_rumble(selected_port_);
     }
 
-    ImGui::SeparatorText("Live State Monitor");
-    ImGui::Text("Main Stick: (%+.2f, %+.2f) -> GC (%d, %d)",
-                state.norm_stick_x, state.norm_stick_y, state.stick_x, state.stick_y);
-    ImGui::Text("C-Stick:    (%+.2f, %+.2f) -> GC (%d, %d)",
-                state.norm_substick_x, state.norm_substick_y, state.substick_x, state.substick_y);
-    ImGui::ProgressBar(state.norm_trigger_l, ImVec2(220.0f, 0.0f),
-                       (state.buttons & kGcBtnL) ? "L Trigger [CLICK]" : "L Trigger (Analog)");
-    ImGui::SameLine();
-    ImGui::ProgressBar(state.norm_trigger_r, ImVec2(220.0f, 0.0f),
-                       (state.buttons & kGcBtnR) ? "R Trigger [CLICK]" : "R Trigger (Analog)");
+    ImGui::SeparatorText("Button Remapping");
 
-    ImGui::Text("Buttons Mask: 0x%04X", state.buttons);
+    // Complete or cancel interactive gamepad button capture.
+    if (rebinding_button_idx_ >= 0) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            rebinding_button_idx_ = -1;
+            input_.cancel_button_capture();
+        } else if (auto captured = input_.take_captured_button()) {
+            if (static_cast<size_t>(rebinding_button_idx_) < pc.button_map.size()) {
+                pc.button_map[static_cast<size_t>(rebinding_button_idx_)] = static_cast<int>(*captured);
+                config_dirty_ = true;
+            }
+            rebinding_button_idx_ = -1;
+        }
+    }
+
+    ImGui::TextDisabled("Quick Presets:");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("GameCube Default")) {
+        pc.button_map.assign(kNumGcButtons, kButtonMapDefault);
+        rebinding_button_idx_ = -1;
+        input_.cancel_button_capture();
+        config_dirty_ = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Xbox Ergonomic (Boost=B)")) {
+        pc.button_map.assign(kNumGcButtons, kButtonMapDefault);
+        pc.button_map[0] = static_cast<int>(SDL_GAMEPAD_BUTTON_SOUTH);          // A (Accelerate) -> Xbox A
+        pc.button_map[1] = static_cast<int>(SDL_GAMEPAD_BUTTON_WEST);           // B (Brake)      -> Xbox X
+        pc.button_map[2] = static_cast<int>(SDL_GAMEPAD_BUTTON_NORTH);          // X (Side Atk)   -> Xbox Y
+        pc.button_map[3] = static_cast<int>(SDL_GAMEPAD_BUTTON_EAST);           // Y (Boost)      -> Xbox B
+        pc.button_map[4] = static_cast<int>(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER); // Z (Spin Atk)   -> Xbox RB
+        rebinding_button_idx_ = -1;
+        input_.cancel_button_capture();
+        config_dirty_ = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Xbox Shoulder Boost (Boost=RB)")) {
+        pc.button_map.assign(kNumGcButtons, kButtonMapDefault);
+        pc.button_map[0] = static_cast<int>(SDL_GAMEPAD_BUTTON_SOUTH);          // A (Accelerate) -> Xbox A
+        pc.button_map[1] = static_cast<int>(SDL_GAMEPAD_BUTTON_WEST);           // B (Brake)      -> Xbox X
+        pc.button_map[2] = static_cast<int>(SDL_GAMEPAD_BUTTON_EAST);           // X (Side Atk)   -> Xbox B
+        pc.button_map[3] = static_cast<int>(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER); // Y (Boost)      -> Xbox RB
+        pc.button_map[4] = static_cast<int>(SDL_GAMEPAD_BUTTON_NORTH);          // Z (Spin Atk)   -> Xbox Y
+        rebinding_button_idx_ = -1;
+        input_.cancel_button_capture();
+        config_dirty_ = true;
+    }
+
+    if (rebinding_button_idx_ >= 0) {
+        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.25f, 1.0f),
+                           "Listening for gamepad button for GC %s (%s)... Press any button on your controller or Esc to cancel.",
+                           gc_button_name(static_cast<size_t>(rebinding_button_idx_)),
+                           gc_button_action_hint(static_cast<size_t>(rebinding_button_idx_)));
+    }
+
+    static constexpr SDL_GamepadButton kSelectableButtons[] = {
+        SDL_GAMEPAD_BUTTON_SOUTH,
+        SDL_GAMEPAD_BUTTON_EAST,
+        SDL_GAMEPAD_BUTTON_WEST,
+        SDL_GAMEPAD_BUTTON_NORTH,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+        SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+        SDL_GAMEPAD_BUTTON_BACK,
+        SDL_GAMEPAD_BUTTON_START,
+        SDL_GAMEPAD_BUTTON_LEFT_STICK,
+        SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+        SDL_GAMEPAD_BUTTON_DPAD_UP,
+        SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+        SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+        SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+    };
+
+    if (ImGui::BeginTable("button_remap_table", 4,
+                          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("GC Button", ImGuiTableColumnFlags_WidthFixed, 95.0f);
+        ImGui::TableSetupColumn("F-Zero GX Action", ImGuiTableColumnFlags_WidthFixed, 165.0f);
+        ImGui::TableSetupColumn("Mapped Gamepad Button", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Bind", ImGuiTableColumnFlags_WidthFixed, 125.0f);
+        ImGui::TableHeadersRow();
+
+        for (size_t b = 0; b < kNumGcButtons; ++b) {
+            ImGui::PushID(static_cast<int>(b));
+            ImGui::TableNextRow();
+
+            ImGui::TableSetColumnIndex(0);
+            const bool is_pressed = (state.buttons & gc_button_bit(b)) != 0;
+            if (is_pressed) {
+                ImGui::TextColored(ImVec4(0.35f, 1.0f, 0.45f, 1.0f), "%s", gc_button_name(b));
+            } else {
+                ImGui::TextUnformatted(gc_button_name(b));
+            }
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", gc_button_action_hint(b));
+
+            ImGui::TableSetColumnIndex(2);
+            const int raw_val = pc.button_map[b];
+            const SDL_GamepadButton resolved = resolve_mapped_sdl_button(pc, b);
+            std::string preview;
+            if (raw_val == kButtonMapDefault) {
+                preview = std::string("Default (") + sdl_gamepad_button_label(gc_default_sdl_button(b)) + ")";
+            } else if (raw_val == kButtonMapUnbound) {
+                preview = "Unbound";
+            } else {
+                preview = sdl_gamepad_button_label(resolved);
+            }
+
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##map", preview.c_str())) {
+                const std::string def_label =
+                    std::string("Default (") + sdl_gamepad_button_label(gc_default_sdl_button(b)) + ")";
+                if (ImGui::Selectable(def_label.c_str(), raw_val == kButtonMapDefault)) {
+                    pc.button_map[b] = kButtonMapDefault;
+                    config_dirty_ = true;
+                }
+                if (ImGui::Selectable("Unbound", raw_val == kButtonMapUnbound)) {
+                    pc.button_map[b] = kButtonMapUnbound;
+                    config_dirty_ = true;
+                }
+                ImGui::Separator();
+                for (SDL_GamepadButton cand : kSelectableButtons) {
+                    const int cand_int = static_cast<int>(cand);
+                    if (ImGui::Selectable(sdl_gamepad_button_label(cand), raw_val == cand_int)) {
+                        pc.button_map[b] = cand_int;
+                        config_dirty_ = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::TableSetColumnIndex(3);
+            const bool is_listening = (rebinding_button_idx_ == static_cast<int>(b));
+            if (is_listening) {
+                if (ImGui::SmallButton("Cancel")) {
+                    rebinding_button_idx_ = -1;
+                    input_.cancel_button_capture();
+                }
+            } else {
+                if (ImGui::SmallButton("Bind...")) {
+                    rebinding_button_idx_ = static_cast<int>(b);
+                    input_.begin_button_capture();
+                }
+            }
+            if (raw_val != kButtonMapDefault) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reset")) {
+                    pc.button_map[b] = kButtonMapDefault;
+                    config_dirty_ = true;
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("Live State Monitor");
+    {
+        const ImVec2 canvas_pos = ImGui::GetCursorScreenPos();
+        constexpr float kRadius = 42.0f;
+        const ImVec2 center(canvas_pos.x + kRadius + 4.0f, canvas_pos.y + kRadius + 4.0f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddCircleFilled(center, kRadius, IM_COL32(28, 32, 42, 255), 32);
+        dl->AddCircle(center, kRadius, IM_COL32(110, 120, 145, 255), 32, 1.5f);
+        dl->AddCircle(center, kRadius * std::clamp(pc.stick_deadzone, 0.0f, 0.9f),
+                      IM_COL32(180, 90, 90, 160), 24, 1.0f);
+        dl->AddLine(ImVec2(center.x - kRadius, center.y), ImVec2(center.x + kRadius, center.y),
+                    IM_COL32(70, 80, 95, 160));
+        dl->AddLine(ImVec2(center.x, center.y - kRadius), ImVec2(center.x, center.y + kRadius),
+                    IM_COL32(70, 80, 95, 160));
+        const ImVec2 dot(center.x + state.norm_stick_x * kRadius,
+                         center.y - state.norm_stick_y * kRadius);
+        dl->AddLine(center, dot, IM_COL32(90, 210, 255, 220), 2.0f);
+        dl->AddCircleFilled(dot, 5.0f, IM_COL32(90, 230, 255, 255), 16);
+        ImGui::Dummy(ImVec2(kRadius * 2.0f + 12.0f, kRadius * 2.0f + 8.0f));
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::Text("Main Stick: (%+.2f, %+.2f) -> GC (%d, %d)",
+                    state.norm_stick_x, state.norm_stick_y, state.stick_x, state.stick_y);
+        ImGui::Text("C-Stick:    (%+.2f, %+.2f) -> GC (%d, %d)",
+                    state.norm_substick_x, state.norm_substick_y, state.substick_x, state.substick_y);
+        ImGui::ProgressBar(state.norm_trigger_l, ImVec2(180.0f, 0.0f),
+                           (state.buttons & kGcBtnL) ? "L Trigger [CLICK]" : "L Trigger (Analog)");
+        ImGui::SameLine();
+        ImGui::ProgressBar(state.norm_trigger_r, ImVec2(180.0f, 0.0f),
+                           (state.buttons & kGcBtnR) ? "R Trigger [CLICK]" : "R Trigger (Analog)");
+        std::string pressed_names;
+        for (size_t b = 0; b < kNumGcButtons; ++b) {
+            if ((state.buttons & gc_button_bit(b)) != 0) {
+                if (!pressed_names.empty()) pressed_names += " ";
+                pressed_names += gc_button_name(b);
+            }
+        }
+        ImGui::Text("Active Buttons: %s (0x%04X)",
+                    pressed_names.empty() ? "None" : pressed_names.c_str(), state.buttons);
+        ImGui::EndGroup();
+    }
 }
 
 void OverlayUI::tab_audio_fmv() {

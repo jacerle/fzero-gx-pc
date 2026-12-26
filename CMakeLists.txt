@@ -197,7 +197,7 @@ function(fzgx_apply_warnings target)
         endif()
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers -fstack-protector-strong)
         if(FZGX_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE -Werror)
         endif()
@@ -387,6 +387,7 @@ else()
         "$<$<COMPILE_LANGUAGE:C>:-fno-common>"
         "$<$<COMPILE_LANGUAGE:C>:-fno-math-errno>"
         "$<$<COMPILE_LANGUAGE:C>:-ftrivial-auto-var-init=zero>"
+        "$<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>"
         "$<$<COMPILE_LANGUAGE:C>:${FZGX_DECOMP_GNU_ERROR_FLAGS}>"
     )
 

@@ -9,6 +9,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 - Keep paired display-mode queries in lockstep (e.g. `screen_is_wide()` and `screen_get_mode()` in `prog.c.patch`) so widescreen UI placement and `SPRITE_WIDE_ANCHOR` scaling agree.
 - Preserve signed integer types when adding div-by-zero guards to decomp expressions (e.g. `s32 rc` for `-960 / rc` in `sasnd_voice.c.patch`) so negative numerators stay signed, and return `""` instead of `NULL` from string helpers passed to `sprintf("%s...")` to match PowerPC/MSL instead of glibc's `"(null)"`.
 - Guard floating-point-to-integer array indices (such as `ord_tbl.c` depth buckets) with `!(v >= 0.0f)` and upper-bound checks before casting to `s32`, because `NaN`/`Inf` casts to `INT32_MIN` on x86-64 and bypasses upper-bound-only clamps.
+- Check decomp callers of `void *` out-parameter functions (e.g. `car_get_pos(idx, &out)`) for undersized stack locals (`u32` instead of `Vec3`), which silently smash the stack under `-fstack-protector-strong`.
 
 ## Native Dolphin SDK (`src/sdk/`) & GX Bridge (`src/video/`)
 - Match upstream signatures from `/home/erlend/Projects/fzero-gx-decomp/include/dolphin/` and `include/dol/` directly; add declarations to `include/fzgx_port/dolphin_sdk.h` only when upstream omits them.
@@ -25,6 +26,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 
 ## Host Subsystems (Input & Shaders)
 - Route all host gamepad rumble through `RumbleLimiter` (`src/input/rumble_limiter.hpp`) so `PADControlMotor` 60 Hz repeats and `RUMBLE_HALF` PWM stay rate-limited and deduplicated while stops go out immediately; honour `ControllerPortConfig::rumble_enabled` and resolve the port's bound `SDL_JoystickID`.
+- Keep `ControllerPortConfig::button_map` sentinels distinct (`kButtonMapDefault = -1` vs `kButtonMapUnbound = -2`, since `SDL_GAMEPAD_BUTTON_INVALID == -1`) and resolve gamepad mappings through `resolve_mapped_sdl_button()`.
 - Route all shader/internal-resolution/FSR interactions through `resolve_effective_shader_pipeline()` (`src/core/shader_presets.hpp`) so pre-installed presets auto-configure internal resolution and suppress conflicting post-FX without mutating the user's saved `internal_resolution_scale`.
 - Keep GLSL `layout(push_constant)` blocks (`shaders/*.frag`) and their matching C++ `*PushConstants` structs (`src/video/vulkan_renderer.cpp`) in strict field-order lockstep.
 - When hiding the host mouse cursor in fullscreen gameplay, call `ImGui::SetMouseCursor(ImGuiMouseCursor_None)` before `ImGui::Render()` alongside `SDL_HideCursor()` so `ImGui_ImplSDL3_NewFrame()` does not re-show the cursor on the next frame.

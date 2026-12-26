@@ -8,6 +8,15 @@
  #include "game/light.h"
  #include "game/hud_source.h"
  #include "psvec_set_xyz.h"
+@@ -1164,7 +1165,7 @@
+     CourseMotionRange *entry;
+     s32 *slotp;
+     s32 value;
+-    u32 car_pos;
++    Vec3 car_pos; /* fzgx-pc: car_get_pos writes 12-byte Vec3; 4-byte u32 smashed the stack */
+     char motion_name[3];
+     u32 ret;
+ 
 @@ -1259,7 +1260,8 @@
      for (; j < list->count; j++, entry++) {
          frame = &entry->frame[current_background.view];

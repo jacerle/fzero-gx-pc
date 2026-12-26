@@ -69,11 +69,15 @@ struct ControllerPortConfig {
     bool prefer_gc_adapter{false};
     float stick_deadzone{0.12f};
     float stick_outer_gate{0.95f};
+    float stick_sensitivity{1.0f};
+    float stick_response_curve{1.0f};
     float cstick_deadzone{0.15f};
+    float cstick_sensitivity{1.0f};
     float trigger_analog_deadzone{0.05f};
     float trigger_digital_threshold{0.85f};
     bool rumble_enabled{true};
-    // Maps logical GC button index (0..11) to SDL_GamepadButton integer value (-1 = default)
+    // Maps logical GC button index (0..11) to SDL_GamepadButton integer value
+    // (-1 = default mapping, -2 = explicitly unbound)
     std::vector<int> button_map{};
 };
 

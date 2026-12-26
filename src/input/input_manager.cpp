@@ -8,8 +8,6 @@ namespace fzgx {
 
 namespace {
 
-constexpr size_t kNumGcButtons = 12;
-
 constexpr uint16_t kGcBits[kNumGcButtons] = {
     kGcBtnA, kGcBtnB, kGcBtnX, kGcBtnY, kGcBtnZ, kGcBtnStart,
     kGcBtnL, kGcBtnR, kGcBtnUp, kGcBtnDown, kGcBtnLeft, kGcBtnRight,
@@ -20,15 +18,30 @@ constexpr const char* kGcNames[kNumGcButtons] = {
     "L (Digital)", "R (Digital)", "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
 };
 
+constexpr const char* kGcActionHints[kNumGcButtons] = {
+    "Accelerate / Confirm",
+    "Brake / Cancel",
+    "Side Attack",
+    "Boost",
+    "Spin Attack",
+    "Pause / Start",
+    "Drift Left (Full Click)",
+    "Drift Right (Full Click)",
+    "Camera / Menu Up",
+    "Camera / Menu Down",
+    "Menu Left",
+    "Menu Right",
+};
+
 constexpr SDL_GamepadButton kDefaultSdlMap[kNumGcButtons] = {
-    SDL_GAMEPAD_BUTTON_SOUTH,        // A
-    SDL_GAMEPAD_BUTTON_WEST,         // B
-    SDL_GAMEPAD_BUTTON_EAST,         // X
-    SDL_GAMEPAD_BUTTON_NORTH,        // Y
+    SDL_GAMEPAD_BUTTON_SOUTH,          // A
+    SDL_GAMEPAD_BUTTON_WEST,           // B
+    SDL_GAMEPAD_BUTTON_EAST,           // X
+    SDL_GAMEPAD_BUTTON_NORTH,          // Y
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, // Z
-    SDL_GAMEPAD_BUTTON_START,        // Start
-    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,// L digital fallback
-    SDL_GAMEPAD_BUTTON_INVALID,      // R digital comes primarily from trigger threshold
+    SDL_GAMEPAD_BUTTON_START,          // Start
+    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,  // L digital fallback
+    SDL_GAMEPAD_BUTTON_INVALID,        // R digital comes primarily from trigger threshold
     SDL_GAMEPAD_BUTTON_DPAD_UP,
     SDL_GAMEPAD_BUTTON_DPAD_DOWN,
     SDL_GAMEPAD_BUTTON_DPAD_LEFT,
@@ -41,8 +54,61 @@ const char* gc_button_name(size_t index) {
     return index < kNumGcButtons ? kGcNames[index] : "Unknown";
 }
 
+const char* gc_button_action_hint(size_t index) {
+    return index < kNumGcButtons ? kGcActionHints[index] : "";
+}
+
 uint16_t gc_button_bit(size_t index) {
     return index < kNumGcButtons ? kGcBits[index] : 0;
+}
+
+SDL_GamepadButton gc_default_sdl_button(size_t index) {
+    return index < kNumGcButtons ? kDefaultSdlMap[index] : SDL_GAMEPAD_BUTTON_INVALID;
+}
+
+SDL_GamepadButton resolve_mapped_sdl_button(const ControllerPortConfig& pc, size_t index) {
+    if (index >= kNumGcButtons) {
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    }
+    if (index < pc.button_map.size()) {
+        const int mapped = pc.button_map[index];
+        if (mapped == kButtonMapUnbound) {
+            return SDL_GAMEPAD_BUTTON_INVALID;
+        }
+        if (mapped >= 0 && mapped < SDL_GAMEPAD_BUTTON_COUNT) {
+            return static_cast<SDL_GamepadButton>(mapped);
+        }
+    }
+    return kDefaultSdlMap[index];
+}
+
+const char* sdl_gamepad_button_label(SDL_GamepadButton button) {
+    switch (button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: return "South (Xbox A / PS Cross)";
+        case SDL_GAMEPAD_BUTTON_EAST: return "East (Xbox B / PS Circle)";
+        case SDL_GAMEPAD_BUTTON_WEST: return "West (Xbox X / PS Square)";
+        case SDL_GAMEPAD_BUTTON_NORTH: return "North (Xbox Y / PS Triangle)";
+        case SDL_GAMEPAD_BUTTON_BACK: return "Back / View / Share";
+        case SDL_GAMEPAD_BUTTON_GUIDE: return "Guide / Home";
+        case SDL_GAMEPAD_BUTTON_START: return "Start / Menu / Options";
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "Left Stick Click (L3)";
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "Right Stick Click (R3)";
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return "Left Bumper (LB / L1)";
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return "Right Bumper (RB / R1)";
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-Pad Up";
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-Pad Down";
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-Pad Left";
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-Pad Right";
+        case SDL_GAMEPAD_BUTTON_MISC1: return "Misc 1";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return "Right Paddle 1";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return "Left Paddle 1";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return "Right Paddle 2";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return "Left Paddle 2";
+        case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "Touchpad";
+        case SDL_GAMEPAD_BUTTON_INVALID:
+        default:
+            return "Unbound (Trigger Only)";
+    }
 }
 
 void shape_stick(float raw_x,
@@ -52,10 +118,14 @@ void shape_stick(float raw_x,
                  float& out_norm_x,
                  float& out_norm_y,
                  int8_t& out_gc_x,
-                 int8_t& out_gc_y) {
+                 int8_t& out_gc_y,
+                 float sensitivity,
+                 float response_curve) {
     const float mag = std::sqrt(raw_x * raw_x + raw_y * raw_y);
     const float dz = std::clamp(deadzone, 0.0f, 0.9f);
     const float gate = std::clamp(outer_gate, dz + 0.05f, 1.5f);
+    const float sens = std::clamp(sensitivity, 0.25f, 2.5f);
+    const float curve = std::clamp(response_curve, 0.5f, 3.0f);
 
     if (mag <= dz || mag < 1e-6f) {
         out_norm_x = 0.0f;
@@ -65,7 +135,9 @@ void shape_stick(float raw_x,
         return;
     }
 
-    const float scaled = std::clamp((mag - dz) / (gate - dz), 0.0f, 1.0f);
+    const float linear = std::clamp((mag - dz) / (gate - dz), 0.0f, 1.0f);
+    const float curved = (curve == 1.0f) ? linear : std::pow(linear, curve);
+    const float scaled = std::clamp(curved * sens, 0.0f, 1.0f);
     out_norm_x = (raw_x / mag) * scaled;
     out_norm_y = (raw_y / mag) * scaled;
 
@@ -138,7 +210,29 @@ void SdlInputProvider::refresh_devices() {
 void SdlInputProvider::handle_sdl_event(const SDL_Event& ev) {
     if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
         refresh_devices();
+    } else if (capturing_button_ && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        const auto btn = static_cast<SDL_GamepadButton>(ev.gbutton.button);
+        if (btn != SDL_GAMEPAD_BUTTON_GUIDE && btn != SDL_GAMEPAD_BUTTON_INVALID) {
+            captured_button_ = btn;
+            capturing_button_ = false;
+        }
     }
+}
+
+void SdlInputProvider::begin_button_capture() {
+    captured_button_.reset();
+    capturing_button_ = true;
+}
+
+void SdlInputProvider::cancel_button_capture() {
+    captured_button_.reset();
+    capturing_button_ = false;
+}
+
+std::optional<SDL_GamepadButton> SdlInputProvider::take_captured_button() {
+    auto out = captured_button_;
+    captured_button_.reset();
+    return out;
 }
 
 std::vector<std::string> SdlInputProvider::connected_device_names() const {
@@ -214,10 +308,7 @@ void SdlInputProvider::poll(const AppConfig& config, std::array<PadState, 4>& po
             ports[i].device_label = label;
 
             for (size_t b = 0; b < kNumGcButtons; ++b) {
-                SDL_GamepadButton btn = kDefaultSdlMap[b];
-                if (b < pc.button_map.size() && pc.button_map[b] >= 0) {
-                    btn = static_cast<SDL_GamepadButton>(pc.button_map[b]);
-                }
+                const SDL_GamepadButton btn = resolve_mapped_sdl_button(pc, b);
                 if (btn != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(gp, btn)) {
                     ports[i].buttons |= kGcBits[b];
                 }
@@ -231,13 +322,15 @@ void SdlInputProvider::poll(const AppConfig& config, std::array<PadState, 4>& po
             const float ly = -norm_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY));
             shape_stick(lx, ly, pc.stick_deadzone, pc.stick_outer_gate,
                         ports[i].norm_stick_x, ports[i].norm_stick_y,
-                        ports[i].stick_x, ports[i].stick_y);
+                        ports[i].stick_x, ports[i].stick_y,
+                        pc.stick_sensitivity, pc.stick_response_curve);
 
             const float rx = norm_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTX));
             const float ry = -norm_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTY));
             shape_stick(rx, ry, pc.cstick_deadzone, pc.stick_outer_gate,
                         ports[i].norm_substick_x, ports[i].norm_substick_y,
-                        ports[i].substick_x, ports[i].substick_y);
+                        ports[i].substick_x, ports[i].substick_y,
+                        pc.cstick_sensitivity, 1.0f);
 
             const float lt = static_cast<float>(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) / 32767.0f;
             const float rt = static_cast<float>(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.0f;
@@ -382,6 +475,22 @@ std::vector<std::string> InputManager::connected_device_names() const {
 
 bool InputManager::poll_overlay_gamepad_toggle() {
     return sdl_provider_->overlay_chord_triggered();
+}
+
+void InputManager::begin_button_capture() {
+    sdl_provider_->begin_button_capture();
+}
+
+void InputManager::cancel_button_capture() {
+    sdl_provider_->cancel_button_capture();
+}
+
+bool InputManager::is_capturing_button() const {
+    return sdl_provider_->is_capturing_button();
+}
+
+std::optional<SDL_GamepadButton> InputManager::take_captured_button() {
+    return sdl_provider_->take_captured_button();
 }
 
 } // namespace fzgx

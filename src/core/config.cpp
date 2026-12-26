@@ -195,7 +195,10 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
                 dst.prefer_gc_adapter = cj.value("prefer_gc_adapter", dst.prefer_gc_adapter);
                 dst.stick_deadzone = std::clamp(cj.value("stick_deadzone", dst.stick_deadzone), 0.0f, 0.5f);
                 dst.stick_outer_gate = std::clamp(cj.value("stick_outer_gate", dst.stick_outer_gate), 0.5f, 1.2f);
+                dst.stick_sensitivity = std::clamp(cj.value("stick_sensitivity", dst.stick_sensitivity), 0.25f, 2.5f);
+                dst.stick_response_curve = std::clamp(cj.value("stick_response_curve", dst.stick_response_curve), 0.5f, 3.0f);
                 dst.cstick_deadzone = std::clamp(cj.value("cstick_deadzone", dst.cstick_deadzone), 0.0f, 0.5f);
+                dst.cstick_sensitivity = std::clamp(cj.value("cstick_sensitivity", dst.cstick_sensitivity), 0.25f, 2.5f);
                 dst.trigger_analog_deadzone =
                     std::clamp(cj.value("trigger_analog_deadzone", dst.trigger_analog_deadzone), 0.0f, 0.5f);
                 dst.trigger_digital_threshold =
@@ -235,7 +238,10 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
                 {"prefer_gc_adapter", c.prefer_gc_adapter},
                 {"stick_deadzone", c.stick_deadzone},
                 {"stick_outer_gate", c.stick_outer_gate},
+                {"stick_sensitivity", c.stick_sensitivity},
+                {"stick_response_curve", c.stick_response_curve},
                 {"cstick_deadzone", c.cstick_deadzone},
+                {"cstick_sensitivity", c.cstick_sensitivity},
                 {"trigger_analog_deadzone", c.trigger_analog_deadzone},
                 {"trigger_digital_threshold", c.trigger_digital_threshold},
                 {"rumble_enabled", c.rumble_enabled},
