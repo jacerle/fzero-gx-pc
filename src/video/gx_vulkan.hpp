@@ -283,7 +283,7 @@ private:
     GpuTexture checker_fallback_;
     std::vector<GpuTexture> scene_textures_;
     std::unordered_map<uint32_t, GpuTexture> efb_textures_;
-    uint64_t next_efb_generation_{1};
+    uint64_t next_tex_generation_{1};
     struct CachedLiveTexture {
         GpuTexture gpu{};
         uint64_t generation{0};
@@ -292,7 +292,8 @@ private:
     };
     struct CachedLiveMaterial {
         VkDescriptorSet set{VK_NULL_HANDLE};
-        std::array<uint64_t, 8> tex_gens{};
+        std::array<VkImageView, 8> views{};
+        std::array<uint64_t, 8> view_gens{};
         std::array<uint64_t, 8> sampler_keys{};
     };
     std::unordered_map<uint64_t, CachedLiveTexture> live_textures_;

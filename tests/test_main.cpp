@@ -2725,6 +2725,28 @@ void test_gx_efb_cpu_readback() {
     g.clear_efb_readback();
 }
 
+void test_gx_live_tex_cache_key_variants() {
+    // Same texture ID sampled with different mip counts must map to distinct cache keys
+    // so concurrent draws never evict/retire each other's in-flight VkImageView.
+    const uint64_t k_mip1 = fzgx::gx_live_tex_cache_key(42, 1, false, 0, 0);
+    const uint64_t k_mip4 = fzgx::gx_live_tex_cache_key(42, 4, false, 0, 0);
+    assert(k_mip1 != k_mip4);
+
+    // Same texture ID with paletted TLUT variants must also stay distinct.
+    const uint64_t k_pal_a = fzgx::gx_live_tex_cache_key(42, 1, true, 0x100, 1);
+    const uint64_t k_pal_b = fzgx::gx_live_tex_cache_key(42, 1, true, 0x200, 1);
+    const uint64_t k_pal_fmt = fzgx::gx_live_tex_cache_key(42, 1, true, 0x100, 2);
+    const uint64_t k_pal_mip = fzgx::gx_live_tex_cache_key(42, 3, true, 0x100, 1);
+    assert(k_pal_a != k_mip1);
+    assert(k_pal_a != k_pal_b);
+    assert(k_pal_a != k_pal_fmt);
+    assert(k_pal_a != k_pal_mip);
+
+    // Non-paletted keys ignore TLUT fields so identical non-paletted textures share one entry.
+    const uint64_t k_nonpal_ign = fzgx::gx_live_tex_cache_key(42, 1, false, 0x123, 2);
+    assert(k_nonpal_ign == k_mip1);
+}
+
 } // namespace
 
 int main() {
@@ -2763,6 +2785,7 @@ int main() {
     test_gx_mipmap_chain_decoding();
     test_gx_fog_range_adj_and_bp_fog();
     test_gx_efb_cpu_readback();
+    test_gx_live_tex_cache_key_variants();
     test_perf_logger(tmp);
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();

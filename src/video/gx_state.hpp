@@ -233,6 +233,19 @@ struct GxTexTlutBinding {
     bool operator==(const GxTexTlutBinding&) const = default;
 };
 
+constexpr uint64_t gx_live_tex_cache_key(int32_t id,
+                                         uint32_t desired_mips,
+                                         bool is_paletted,
+                                         uint16_t tlut_tmem_offset,
+                                         uint8_t tlut_format) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) |
+           (static_cast<uint64_t>(desired_mips & 0x3Fu) << 25) |
+           (is_paletted
+                ? (static_cast<uint64_t>(tlut_tmem_offset) |
+                   (static_cast<uint64_t>(tlut_format) << 16) | (1ull << 24))
+                : 0ull);
+}
+
 struct GxLight {
     std::array<float, 4> color{0.0f, 0.0f, 0.0f, 0.0f};
     std::array<float, 3> cos_att{1.0f, 0.0f, 0.0f};

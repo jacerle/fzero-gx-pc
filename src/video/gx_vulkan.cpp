@@ -598,6 +598,7 @@ bool GxVulkanBackend::upload_rgba_texture_mips(const std::vector<GxDecodedMip>& 
 
     out_tex.width = width;
     out_tex.height = height;
+    out_tex.generation = next_tex_generation_++;
     out_tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     out_tex.valid = true;
     return true;
@@ -678,7 +679,7 @@ bool GxVulkanBackend::ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32
     tex.width = width;
     tex.height = height;
     tex.copy_fmt = copy_fmt;
-    tex.generation = next_efb_generation_++;
+    tex.generation = next_tex_generation_++;
     tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.valid = true;
     return true;
@@ -1980,11 +1981,96 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             std::memcpy(static_cast<uint8_t*>(tev_ubos_[fi].mapped) + tev_off, &tev, sizeof(tev));
         }
 
-        // Resolve texture bindings, paletted TLUTs, mipmaps & per-texture wrap/filter/LOD samplers
+        // Resolve texture bindings, paletted TLUTs, mipmaps & per-texture wrap/filter/LOD samplers.
+        // Resolve every slot to its live (VkImageView, gpu_generation) BEFORE consulting
+        // live_mat_cache_ so a retired/replaced GpuTexture can never remain referenced by a
+        // cached VkDescriptorSet across frames.
         uint64_t mat_key = 14695981039346656037ull;
-        std::array<uint64_t, 8> cur_gens{};
+        std::array<VkImageView, 8> cur_views{};
+        std::array<uint64_t, 8> cur_view_gens{};
         std::array<uint64_t, 8> cur_smp_keys{};
         std::array<GxTexSamplerState, 8> eff_samplers{};
+
+        auto resolve_slot = [&](uint32_t slot, int32_t id,
+                                const GxTexSamplerState& eff_smp) -> std::pair<VkImageView, uint64_t> {
+            if (id == -2 && checker_fallback_.valid) {
+                return {checker_fallback_.view, checker_fallback_.generation};
+            }
+            if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+                auto eit = efb_textures_.find(static_cast<uint32_t>(id));
+                if (eit != efb_textures_.end() && eit->second.valid) {
+                    return {eit->second.view, eit->second.generation};
+                }
+            }
+            if (id >= 0 && static_cast<size_t>(id) < scene_textures_.size() &&
+                scene_textures_[static_cast<size_t>(id)].valid) {
+                const auto& st = scene_textures_[static_cast<size_t>(id)];
+                return {st.view, st.generation};
+            }
+            if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
+                GxStateProcessor::LiveTextureDesc desc{};
+                if (global_gx_state().lookup_texture(id, desc)) {
+                    const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
+                    const bool is_paletted = gx_tex_fmt_is_paletted(fmt);
+                    const auto& tlut_bind = d.tex_tluts[slot];
+                    GxStateProcessor::LiveTlutDesc tlut_desc{};
+                    const bool has_tlut = is_paletted && tlut_bind.valid &&
+                                          global_gx_state().lookup_tlut(tlut_bind.tmem_offset, tlut_desc);
+                    const uint64_t tlut_gen = has_tlut ? tlut_desc.generation : 0ull;
+                    uint32_t desired_mips = std::clamp<uint32_t>(std::max(1u, desc.mip_levels), 1u, 16u);
+                    if (eff_smp.has_mode0 && eff_smp.mip_mode > 0u) {
+                        const uint32_t smp_mips =
+                            static_cast<uint32_t>(std::floor(std::max(0.0f, eff_smp.max_lod))) + 1u;
+                        desired_mips = std::clamp<uint32_t>(std::min(desired_mips, smp_mips), 1u, 16u);
+                    }
+
+                    // Key by (id, desired_mips, is_paletted, tlut_format, tlut_tmem_offset) so
+                    // draws sampling the same texture ID with different max_lod never evict each other.
+                    const uint64_t tex_cache_key = gx_live_tex_cache_key(
+                        id, desired_mips, is_paletted, tlut_bind.tmem_offset, tlut_bind.format);
+                    auto lit = live_textures_.find(tex_cache_key);
+                    if (lit != live_textures_.end() &&
+                        lit->second.generation == desc.generation &&
+                        lit->second.tlut_generation == tlut_gen &&
+                        lit->second.mip_levels == desired_mips) {
+                        if (lit->second.gpu.valid) {
+                            return {lit->second.gpu.view, lit->second.gpu.generation};
+                        }
+                        return {white_fallback_.view, white_fallback_.generation};
+                    }
+                    if (lit != live_textures_.end() && lit->second.gpu.valid) {
+                        retired_live_textures_[fi].push_back(lit->second.gpu);
+                        lit->second.gpu = GpuTexture{};
+                    }
+                    if (desc.data && desc.width > 0 && desc.width <= 1024 &&
+                        desc.height > 0 && desc.height <= 1024 &&
+                        (!is_paletted || has_tlut)) {
+                        const size_t src_bytes =
+                            gx_texture_total_bytes(desc.width, desc.height, fmt, desired_mips);
+                        std::vector<GxDecodedMip> decoded_mips;
+                        GpuTexture gpu_tex{};
+                        const std::span<const uint8_t> tlut_span =
+                            has_tlut ? std::span<const uint8_t>(tlut_desc.bytes) : std::span<const uint8_t>{};
+                        const auto tlut_fmt =
+                            static_cast<GxTlutFmt>(std::min<uint8_t>(tlut_bind.format, 2u));
+                        if (src_bytes > 0 &&
+                            decode_gx_texture_mips(
+                                std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
+                                desc.width, desc.height, fmt, desired_mips, decoded_mips,
+                                tlut_span, tlut_fmt, nullptr) &&
+                            upload_rgba_texture_mips(decoded_mips, gpu_tex)) {
+                            live_textures_[tex_cache_key] =
+                                CachedLiveTexture{gpu_tex, desc.generation, tlut_gen, desired_mips};
+                            return {gpu_tex.view, gpu_tex.generation};
+                        }
+                    }
+                    live_textures_[tex_cache_key] =
+                        CachedLiveTexture{GpuTexture{}, desc.generation, tlut_gen, desired_mips};
+                }
+            }
+            return {white_fallback_.view, white_fallback_.generation};
+        };
+
         for (uint32_t t = 0; t < 8; ++t) {
             const int32_t id = d.tex_ids[t];
             const auto& ts = d.tex_samplers[t];
@@ -2000,37 +2086,20 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             const uint64_t skey = make_sampler_key(eff);
             cur_smp_keys[t] = skey;
 
-            mat_key ^= static_cast<uint32_t>(id);
+            const auto [view, vgen] = resolve_slot(t, id, eff);
+            cur_views[t] = view;
+            cur_view_gens[t] = vgen;
+
+            mat_key ^= vgen;
             mat_key *= 1099511628211ull;
             mat_key ^= skey;
             mat_key *= 1099511628211ull;
-            if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
-                auto eit = efb_textures_.find(static_cast<uint32_t>(id));
-                if (eit != efb_textures_.end() && eit->second.valid) {
-                    cur_gens[t] = eit->second.generation;
-                }
-            } else if (id > 0) {
-                GxStateProcessor::LiveTextureDesc desc{};
-                if (global_gx_state().lookup_texture(id, desc)) {
-                    uint64_t g = desc.generation;
-                    const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
-                    if (gx_tex_fmt_is_paletted(fmt) && d.tex_tluts[t].valid) {
-                        mat_key ^= static_cast<uint64_t>(d.tex_tluts[t].tmem_offset) |
-                                   (static_cast<uint64_t>(d.tex_tluts[t].format) << 16);
-                        mat_key *= 1099511628211ull;
-                        GxStateProcessor::LiveTlutDesc tlut_desc{};
-                        if (global_gx_state().lookup_tlut(d.tex_tluts[t].tmem_offset, tlut_desc)) {
-                            g ^= (tlut_desc.generation * 0x9E3779B97F4A7C15ull);
-                        }
-                    }
-                    cur_gens[t] = g;
-                }
-            }
         }
         VkDescriptorSet mat_set = VK_NULL_HANDLE;
         auto mit = live_mat_cache_.find(mat_key);
         if (mit != live_mat_cache_.end() &&
-            mit->second.tex_gens == cur_gens &&
+            mit->second.views == cur_views &&
+            mit->second.view_gens == cur_view_gens &&
             mit->second.sampler_keys == cur_smp_keys) {
             mat_set = mit->second.set;
         } else {
@@ -2045,82 +2114,10 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             dsai.descriptorSetCount = 1;
             dsai.pSetLayouts = &mat_desc_layout_;
             if (vkAllocateDescriptorSets(device_, &dsai, &mat_set) == VK_SUCCESS) {
-                auto resolve_view = [&](uint32_t slot, int32_t id) -> VkImageView {
-                    if (id == -2 && checker_fallback_.valid) return checker_fallback_.view;
-                    if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
-                        auto eit = efb_textures_.find(static_cast<uint32_t>(id));
-                        if (eit != efb_textures_.end() && eit->second.valid) return eit->second.view;
-                    }
-                    if (id >= 0 && static_cast<size_t>(id) < scene_textures_.size() &&
-                        scene_textures_[static_cast<size_t>(id)].valid) {
-                        return scene_textures_[static_cast<size_t>(id)].view;
-                    }
-                    if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
-                        GxStateProcessor::LiveTextureDesc desc{};
-                        if (global_gx_state().lookup_texture(id, desc)) {
-                            const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
-                            const bool is_paletted = gx_tex_fmt_is_paletted(fmt);
-                            const auto& tlut_bind = d.tex_tluts[slot];
-                            GxStateProcessor::LiveTlutDesc tlut_desc{};
-                            const bool has_tlut = is_paletted && tlut_bind.valid &&
-                                                  global_gx_state().lookup_tlut(tlut_bind.tmem_offset, tlut_desc);
-                            const uint64_t tlut_gen = has_tlut ? tlut_desc.generation : 0ull;
-                            uint32_t desired_mips = std::max(1u, desc.mip_levels);
-                            if (eff_samplers[slot].has_mode0 && eff_samplers[slot].mip_mode > 0u) {
-                                const uint32_t smp_mips =
-                                    static_cast<uint32_t>(std::floor(std::max(0.0f, eff_samplers[slot].max_lod))) + 1u;
-                                desired_mips = std::min(desired_mips, smp_mips);
-                            }
-
-                            const uint64_t tex_cache_key =
-                                (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) |
-                                (is_paletted
-                                     ? (static_cast<uint64_t>(tlut_bind.tmem_offset) |
-                                        (static_cast<uint64_t>(tlut_bind.format) << 16) | (1ull << 24))
-                                     : 0ull);
-                            auto lit = live_textures_.find(tex_cache_key);
-                            if (lit != live_textures_.end() &&
-                                lit->second.generation == desc.generation &&
-                                lit->second.tlut_generation == tlut_gen &&
-                                lit->second.mip_levels == desired_mips) {
-                                return lit->second.gpu.valid ? lit->second.gpu.view : white_fallback_.view;
-                            }
-                            if (lit != live_textures_.end() && lit->second.gpu.valid) {
-                                retired_live_textures_[fi].push_back(lit->second.gpu);
-                                lit->second.gpu = GpuTexture{};
-                            }
-                            if (desc.data && desc.width > 0 && desc.width <= 1024 &&
-                                desc.height > 0 && desc.height <= 1024 &&
-                                (!is_paletted || has_tlut)) {
-                                const size_t src_bytes =
-                                    gx_texture_total_bytes(desc.width, desc.height, fmt, desired_mips);
-                                std::vector<GxDecodedMip> decoded_mips;
-                                GpuTexture gpu_tex{};
-                                const std::span<const uint8_t> tlut_span =
-                                    has_tlut ? std::span<const uint8_t>(tlut_desc.bytes) : std::span<const uint8_t>{};
-                                const auto tlut_fmt =
-                                    static_cast<GxTlutFmt>(std::min<uint8_t>(tlut_bind.format, 2u));
-                                if (src_bytes > 0 &&
-                                    decode_gx_texture_mips(
-                                        std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
-                                        desc.width, desc.height, fmt, desired_mips, decoded_mips,
-                                        tlut_span, tlut_fmt, nullptr) &&
-                                    upload_rgba_texture_mips(decoded_mips, gpu_tex)) {
-                                    live_textures_[tex_cache_key] =
-                                        CachedLiveTexture{gpu_tex, desc.generation, tlut_gen, desired_mips};
-                                    return gpu_tex.view;
-                                }
-                            }
-                            live_textures_[tex_cache_key] =
-                                CachedLiveTexture{GpuTexture{}, desc.generation, tlut_gen, desired_mips};
-                        }
-                    }
-                    return white_fallback_.view;
-                };
                 VkDescriptorImageInfo imgs[8]{};
                 for (uint32_t t = 0; t < 8; ++t) {
                     VkSampler smp = get_or_create_sampler(eff_samplers[t]);
-                    imgs[t] = {smp, resolve_view(t, d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                    imgs[t] = {smp, cur_views[t], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 }
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 w.dstSet = mat_set;
@@ -2129,7 +2126,7 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                 w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = imgs;
                 vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
-                live_mat_cache_[mat_key] = CachedLiveMaterial{mat_set, cur_gens, cur_smp_keys};
+                live_mat_cache_[mat_key] = CachedLiveMaterial{mat_set, cur_views, cur_view_gens, cur_smp_keys};
             }
         }
 
