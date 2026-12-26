@@ -66,7 +66,7 @@ Prebuilt `.flatpak` bundles are also attached to [GitHub Releases](https://githu
 sudo apt install cmake ninja-build pkg-config glslang-tools libzstd-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
-  libxi-dev libxss-dev libwayland-dev libxkbcommon-dev \
+  libxi-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev \
   libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
 ```
 
