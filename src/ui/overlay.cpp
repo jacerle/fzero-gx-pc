@@ -662,6 +662,10 @@ void OverlayUI::draw_settings_window() {
                 tab_audio_fmv();
                 ImGui::EndTabItem();
             }
+            if (ImGui::BeginTabItem("Cheats")) {
+                tab_cheats();
+                ImGui::EndTabItem();
+            }
             ImGui::EndTabBar();
         }
 
@@ -1688,6 +1692,48 @@ void OverlayUI::tab_audio_fmv() {
         }
     } else {
         ImGui::TextDisabled("No .sfd movie playing. Pick any .sfd file in the Disc & Assets tab.");
+    }
+}
+
+void OverlayUI::tab_cheats() {
+    auto& ch = config_.cheats;
+    bool changed = false;
+
+    ImGui::TextWrapped(
+        "Enable or disable gameplay and unlock cheats. Toggling a cheat off restores your "
+        "previous session values; note that saving to a Memory Card while unlocks or max "
+        "tickets are enabled will persist them to that save file.");
+    ImGui::Separator();
+
+    ImGui::SeparatorText("Unlocks & Progression");
+    changed |= ImGui::Checkbox("Unlock All Vehicles (All 41 Machines, incl. AX Racers)", &ch.unlock_all_vehicles);
+    changed |= ImGui::Checkbox("Unlock All Custom Garage Parts (All 75 Parts)", &ch.unlock_all_parts);
+    changed |= ImGui::Checkbox("Unlock All Cups, Courses & Master Class (incl. Diamond & AX)", &ch.unlock_all_courses);
+    changed |= ImGui::Checkbox("Unlock All Story Chapters & Difficulties", &ch.unlock_all_story);
+    changed |= ImGui::Checkbox("Unlock All Pilot Ending Movies & Music", &ch.unlock_all_extras);
+
+    ImGui::SeparatorText("Credits & Gameplay");
+    changed |= ImGui::Checkbox("Max Tickets / Credits (99,999)", &ch.max_tickets);
+    changed |= ImGui::Checkbox("Infinite Boost / Energy (Player 1)", &ch.infinite_energy);
+
+    ImGui::Separator();
+    if (ImGui::Button("Enable All Unlocks + Max Tickets")) {
+        ch.unlock_all_vehicles = true;
+        ch.unlock_all_parts = true;
+        ch.unlock_all_courses = true;
+        ch.unlock_all_story = true;
+        ch.unlock_all_extras = true;
+        ch.max_tickets = true;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Disable All Cheats")) {
+        ch = CheatSettings{};
+        changed = true;
+    }
+
+    if (changed) {
+        config_dirty_ = true;
     }
 }
 

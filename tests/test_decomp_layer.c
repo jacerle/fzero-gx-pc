@@ -12,7 +12,9 @@
 #include "fpscr_floorf.h"
 #include "fpscr_trunc.h"
 #include "fzgx_port/dolphin_sdk.h"
+#include "decomp_port/cheats_bridge.h"
 #include "game/effect.h"
+#include "game/game_progress.h"
 #include "game/scene_models.h"
 #include "game/scene_work.h"
 #include "game/vec3.h"
@@ -228,6 +230,52 @@ static void test_rstart_e3scn_ring_poisoned_stack(void) {
     game_scene_work = saved_work;
 }
 
+static void test_cheats_bridge_toggle_and_restore(void) {
+    GameProgress saved = game_progress;
+    FzgxCheatFlags flags;
+
+    memset(&game_progress, 0, sizeof(game_progress));
+    game_progress.cars_owned = 0x15ULL;
+    game_progress.tickets = 123u;
+    game_progress.courses_owned = 0x80000000u;
+    fzgx_cheats_reset_snapshots();
+
+    memset(&flags, 0, sizeof(flags));
+    flags.unlock_all_vehicles = true;
+    flags.unlock_all_parts = true;
+    flags.unlock_all_courses = true;
+    flags.unlock_all_story = true;
+    flags.unlock_all_extras = true;
+    flags.max_tickets = true;
+    fzgx_cheats_apply(&flags);
+
+    assert((game_progress.cars_owned & ((1ULL << 41) - 1ULL)) == ((1ULL << 41) - 1ULL));
+    assert(game_progress.parts_owned_0 == ~0ULL);
+    assert((game_progress.parts_owned_64 & ((1ULL << 11) - 1ULL)) == ((1ULL << 11) - 1ULL));
+    assert(game_progress.courses_owned == 0xFFFFFFFFu);
+    assert((game_progress.extra.diamond_cup_flags & 1u) != 0u);
+    assert((game_progress.extra.master_class_flags & 1u) != 0u);
+    assert((game_progress.story[0].chapters_owned & 0xFF80u) == 0xFF80u);
+    assert(game_progress.extra.ending_movies_unlocked[40] == 1u);
+    assert(game_progress.tickets == 99999u);
+
+    /* Toggling cheats back off must restore original values cleanly. */
+    memset(&flags, 0, sizeof(flags));
+    fzgx_cheats_apply(&flags);
+    assert(game_progress.cars_owned == 0x15ULL);
+    assert(game_progress.parts_owned_0 == 0ULL);
+    assert(game_progress.parts_owned_64 == 0ULL);
+    assert(game_progress.courses_owned == 0x80000000u);
+    assert(game_progress.extra.diamond_cup_flags == 0u);
+    assert(game_progress.extra.master_class_flags == 0u);
+    assert(game_progress.story[0].chapters_owned == 0u);
+    assert(game_progress.extra.ending_movies_unlocked[40] == 0u);
+    assert(game_progress.tickets == 123u);
+
+    fzgx_cheats_reset_snapshots();
+    game_progress = saved;
+}
+
 void fzgx_test_decomp_layer(void) {
     test_intrinsics();
     test_fp_conversions();
@@ -235,4 +283,5 @@ void fzgx_test_decomp_layer(void) {
     test_quantized_kernels();
     test_ord_tbl_bounds_and_nan();
     test_rstart_e3scn_ring_poisoned_stack();
+    test_cheats_bridge_toggle_and_restore();
 }

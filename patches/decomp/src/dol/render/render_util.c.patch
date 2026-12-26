@@ -1,0 +1,11 @@
+--- a/src/dol/render/render_util.c
++++ b/src/dol/render/render_util.c
+@@ -243,7 +243,7 @@
+     switch ((u32)proj[0]) {
+     case 0:
+         z = -(far_z - (far_z - proj[6] / (proj[5] - 1.0f)) / 16777216.0f);
+-        sx = z / proj[1];
++        sx = (z / proj[1]) * 4.0f;
+         x0 = (1.0f - proj[2]) * sx;
+         x1 = (-1.0f - proj[2]) * sx;
+         sy = z / proj[3];

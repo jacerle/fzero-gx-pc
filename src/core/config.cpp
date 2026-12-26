@@ -167,6 +167,24 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
             j.value("pause_when_overlay_open", out_config.pause_when_overlay_open);
         out_config.show_fps_hud = j.value("show_fps_hud", out_config.show_fps_hud);
 
+        if (j.contains("cheats") && j["cheats"].is_object()) {
+            const auto& ch = j["cheats"];
+            out_config.cheats.unlock_all_vehicles =
+                ch.value("unlock_all_vehicles", out_config.cheats.unlock_all_vehicles);
+            out_config.cheats.unlock_all_parts =
+                ch.value("unlock_all_parts", out_config.cheats.unlock_all_parts);
+            out_config.cheats.unlock_all_courses =
+                ch.value("unlock_all_courses", out_config.cheats.unlock_all_courses);
+            out_config.cheats.unlock_all_story =
+                ch.value("unlock_all_story", out_config.cheats.unlock_all_story);
+            out_config.cheats.unlock_all_extras =
+                ch.value("unlock_all_extras", out_config.cheats.unlock_all_extras);
+            out_config.cheats.max_tickets =
+                ch.value("max_tickets", out_config.cheats.max_tickets);
+            out_config.cheats.infinite_energy =
+                ch.value("infinite_energy", out_config.cheats.infinite_energy);
+        }
+
         if (j.contains("controllers") && j["controllers"].is_array()) {
             const size_t count = std::min<size_t>(j["controllers"].size(), 4);
             for (size_t i = 0; i < count; ++i) {
@@ -268,6 +286,15 @@ bool save_config(const std::filesystem::path& file_path, const AppConfig& config
             {"overlay_hotkey", config.overlay_hotkey},
             {"pause_when_overlay_open", config.pause_when_overlay_open},
             {"show_fps_hud", config.show_fps_hud},
+            {"cheats", {
+                {"unlock_all_vehicles", config.cheats.unlock_all_vehicles},
+                {"unlock_all_parts", config.cheats.unlock_all_parts},
+                {"unlock_all_courses", config.cheats.unlock_all_courses},
+                {"unlock_all_story", config.cheats.unlock_all_story},
+                {"unlock_all_extras", config.cheats.unlock_all_extras},
+                {"max_tickets", config.cheats.max_tickets},
+                {"infinite_energy", config.cheats.infinite_energy},
+            }},
             {"controllers", controllers_json},
         };
 

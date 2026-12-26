@@ -1627,8 +1627,21 @@ GXFifoObj *GXInit(void *base, u32 size) {
     SET_REG_FIELD(gx->suScis0, 8, 24, 0x20);
     SET_REG_FIELD(gx->suScis1, 8, 24, 0x21);
     SET_REG_FIELD(gx->cmode0, 8, 24, 0x41);
+    /* Match retail GXInit.c defaults: GXSetDither(TRUE), GXSetColorUpdate(TRUE),
+     * GXSetAlphaUpdate(TRUE), and GXSetBlendMode(GX_BM_NONE, GX_BL_SRCALPHA,
+     * GX_BL_INVSRCALPHA, GX_LO_CLEAR). Without alpha_update=1 here, subsequent
+     * GXSetBlendMode() calls write cmode0 with alpha_update=0, breaking EFB
+     * alpha clears (Machine Settings rob_views) and EFB portrait writes (FaceDisp). */
+    SET_REG_FIELD(gx->cmode0, 1, 2, 1);
+    SET_REG_FIELD(gx->cmode0, 1, 3, 1);
+    SET_REG_FIELD(gx->cmode0, 1, 4, 1);
+    SET_REG_FIELD(gx->cmode0, 3, 5, GX_BL_INVSRCALPHA);
+    SET_REG_FIELD(gx->cmode0, 3, 8, GX_BL_SRCALPHA);
     SET_REG_FIELD(gx->cmode1, 8, 24, 0x42);
     SET_REG_FIELD(gx->zmode, 8, 24, 0x40);
+    SET_REG_FIELD(gx->zmode, 1, 0, 1);
+    SET_REG_FIELD(gx->zmode, 3, 1, GX_LEQUAL);
+    SET_REG_FIELD(gx->zmode, 1, 4, 1);
     SET_REG_FIELD(gx->peCtrl, 8, 24, 0x43);
     SET_REG_FIELD(gx->cpTex, 2, 7, 0);
 

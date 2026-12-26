@@ -304,6 +304,18 @@ static void test_gx_copy_disp_and_tex(void) {
     GXCopyDisp(xfb_buf, TRUE);
 }
 
+static void test_gx_init_cmode0_alpha_update_default(void) {
+    static u8 fifo_mem[4096];
+    GXInit(fifo_mem, sizeof(fifo_mem));
+    /* Retail GXInit enables color_update (bit 3) and alpha_update (bit 4) in cmode0. */
+    assert(((gx->cmode0 >> 3) & 1u) == 1u);
+    assert(((gx->cmode0 >> 4) & 1u) == 1u);
+    /* Subsequent GXSetBlendMode must preserve alpha_update=1 and color_update=1. */
+    GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    assert(((gx->cmode0 >> 3) & 1u) == 1u);
+    assert(((gx->cmode0 >> 4) & 1u) == 1u);
+}
+
 void fzgx_test_gx_end_to_end_setup(void) {
     static u8 fifo_mem[16 * 1024];
     const Mtx44 proj = {
@@ -355,7 +367,10 @@ void fzgx_test_gx_end_to_end_setup(void) {
 }
 
 void fzgx_test_gx_host(void) {
+    /* Tests that call GXInit() (resetting texture handles) must run before
+     * test_gx_tex_obj_64bit_roundtrip(), whose handles 1 & 2 are verified in test_main.cpp. */
     test_gx_init_and_fifo();
+    test_gx_init_cmode0_alpha_update_default();
     test_gx_render_modes_and_overscan();
     test_gx_tex_obj_64bit_roundtrip();
     test_gx_display_list_capture();

@@ -4,6 +4,7 @@
 #include "assets/u8_arc.hpp"
 #include "audio/audio_engine.hpp"
 #include "boot/boot.h"
+#include "decomp_port/cheats_bridge.h"
 #include "core/config.hpp"
 #include "core/paths.hpp"
 #include "core/shader_presets.hpp"
@@ -154,7 +155,7 @@ void install_crash_handler() {
 int run_headless_boot(const char* rom_path_override,
                       int max_frames,
                       bool auto_advance,
-                      int dump_gx_frame,
+                      const std::vector<int>& dump_gx_frames,
                       const char* card_dir_override) {
     using namespace fzgx;
 #if defined(__linux__)
@@ -223,7 +224,7 @@ int run_headless_boot(const char* rom_path_override,
     int frames = 0;
     int16_t last_mode = -1;
     int16_t last_submode = -1;
-    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance, dump_gx_frame] {
+    set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, max_frames, auto_advance, &dump_gx_frames] {
         ++frames;
         if (auto_advance) {
             PadState p{};
@@ -248,7 +249,7 @@ int run_headless_boot(const char* rom_path_override,
         }
         const int16_t cur_mode = ::mode_current;
         const int16_t cur_sub = ::mode_current_submode;
-        if (dump_gx_frame > 0 && frames == dump_gx_frame) {
+        if (std::find(dump_gx_frames.begin(), dump_gx_frames.end(), frames) != dump_gx_frames.end()) {
             const auto gx_frame = global_gx_state().completed_frame();
             std::cout << "[gx-dump] frame=" << frames << " items=" << gx_frame.items.size()
                       << " verts=" << gx_frame.vertices.size()
@@ -257,34 +258,61 @@ int run_headless_boot(const char* rom_path_override,
                       << gx_frame.initial_clear_rgba[1] << "," << gx_frame.initial_clear_rgba[2] << ","
                       << gx_frame.initial_clear_rgba[3] << ")\n";
             size_t shown = 0;
+            size_t idx_item = 0;
             for (const auto& it : gx_frame.items) {
                 if (it.type == GxCommandItem::Type::EfbCopy) {
                     const auto& ec = it.efb_copy;
-                    std::cout << "  efb_copy target=" << ec.target_efb_id
+                    std::cout << "  [" << idx_item << "] efb_copy target=" << ec.target_efb_id
                               << " src=(" << ec.src_x << "," << ec.src_y << "," << ec.src_w << "x" << ec.src_h << ")"
                               << " dst=(" << ec.dst_w << "x" << ec.dst_h << ") fmt=" << ec.copy_fmt
-                              << " clear=" << (ec.clear_efb ? 1 : 0) << "\n";
+                              << " clear=" << (ec.clear_efb ? 1 : 0)
+                              << " clr=(" << ec.clear_rgba[0] << "," << ec.clear_rgba[1] << ","
+                              << ec.clear_rgba[2] << "," << ec.clear_rgba[3] << ")\n";
+                    ++idx_item;
                     continue;
                 }
                 const auto& d = it.draw;
-                GxStateProcessor::LiveTextureDesc desc{};
-                const bool found = global_gx_state().lookup_texture(d.tex_ids[0], desc);
-                const auto& st0 = d.tev.stages[0];
-                std::cout << "  draw[" << shown << "] tex=" << d.tex_ids[0]
-                          << (found ? ("(" + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
-                                       " fmt=" + std::to_string(desc.gx_fmt) + ")")
-                                    : "(unregistered)")
-                          << " blend=" << static_cast<int>(d.blend)
-                          << " stages=" << d.tev.num_stages
-                          << " st0(map=" << int(st0.tex_map)
-                          << ",cin=" << int(st0.color_in[0]) << "," << int(st0.color_in[1]) << ","
-                          << int(st0.color_in[2]) << "," << int(st0.color_in[3])
-                          << ",ain=" << int(st0.alpha_in[0]) << "," << int(st0.alpha_in[1]) << ","
-                          << int(st0.alpha_in[2]) << "," << int(st0.alpha_in[3]) << ")"
-                          << " sw0=" << int(d.tev.swap_table[0][0]) << int(d.tev.swap_table[0][1])
-                          << int(d.tev.swap_table[0][2]) << int(d.tev.swap_table[0][3])
-                          << " idx=" << d.index_count << "\n";
-                if (++shown >= 32) break;
+                const bool is_efb_draw =
+                    (d.tex_ids[0] >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) ||
+                    (d.tex_ids[1] >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase));
+                const bool is_fill = (d.tev.stages[0].tex_map == 0xFFu && d.index_count == 6);
+                if (shown < 20 || is_efb_draw || is_fill) {
+                    GxStateProcessor::LiveTextureDesc desc{};
+                    const bool found = global_gx_state().lookup_texture(d.tex_ids[0], desc);
+                    const auto& st0 = d.tev.stages[0];
+                    std::cout << "  [" << idx_item << "] draw tex0=" << d.tex_ids[0]
+                              << (found ? ("(" + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
+                                           " fmt=" + std::to_string(desc.gx_fmt) + ")")
+                                        : (d.tex_ids[0] >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)
+                                               ? "(EFB)"
+                                               : "(unreg)"))
+                              << " tex1=" << d.tex_ids[1]
+                              << " blend=" << static_cast<int>(d.blend)
+                              << " cu=" << (d.blend_state.color_update ? 1 : 0)
+                              << " au=" << (d.blend_state.alpha_update ? 1 : 0)
+                              << " acmp=" << static_cast<int>(d.tev.alpha_comp0) << "/" << static_cast<int>(d.tev.alpha_comp1)
+                              << " stages=" << d.tev.num_stages
+                              << " st0(map=" << int(st0.tex_map)
+                              << ",cin=" << int(st0.color_in[0]) << "," << int(st0.color_in[1]) << ","
+                              << int(st0.color_in[2]) << "," << int(st0.color_in[3])
+                              << ",ain=" << int(st0.alpha_in[0]) << "," << int(st0.alpha_in[1]) << ","
+                              << int(st0.alpha_in[2]) << "," << int(st0.alpha_in[3]) << ")"
+                              << " k0a=" << d.tev.konst_regs[0][3]
+                              << " idx=" << d.index_count << "\n";
+                    if (is_efb_draw && d.tev.num_stages >= 2) {
+                        const auto& st1 = d.tev.stages[1];
+                        std::cout << "      st1(map=" << int(st1.tex_map) << ",tc=" << int(st1.tex_coord)
+                                  << ",cin=" << int(st1.color_in[0]) << "," << int(st1.color_in[1]) << ","
+                                  << int(st1.color_in[2]) << "," << int(st1.color_in[3])
+                                  << ",cbias=" << int(st1.color_bias) << ",cop=" << int(st1.color_op)
+                                  << ",ain=" << int(st1.alpha_in[0]) << "," << int(st1.alpha_in[1]) << ","
+                                  << int(st1.alpha_in[2]) << "," << int(st1.alpha_in[3])
+                                  << ",abias=" << int(st1.alpha_bias) << ",aop=" << int(st1.alpha_op)
+                                  << ",tsw=" << int(st1.tex_swap) << ")\n";
+                    }
+                    ++shown;
+                }
+                ++idx_item;
             }
             std::cout << std::flush;
         }
@@ -532,6 +560,19 @@ public:
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         overlay_.draw();
+
+        const bool hide_cursor = config_.fullscreen && !overlay_.is_menu_visible();
+        if (hide_cursor) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+            if (cursor_visible_) {
+                SDL_HideCursor();
+                cursor_visible_ = false;
+            }
+        } else if (!cursor_visible_) {
+            SDL_ShowCursor();
+            cursor_visible_ = true;
+        }
+
         ImGui::Render();
 
         const double elapsed_s = std::chrono::duration<double>(frame_start - start_tp_).count();
@@ -565,6 +606,7 @@ private:
     std::chrono::steady_clock::time_point last_tp_{start_tp_};
     uint64_t last_fmv_serial_{0};
     bool was_fmv_playing_{false};
+    bool cursor_visible_{true};
     bool quit_{false};
 };
 
@@ -579,12 +621,22 @@ void run_game_boot(HostLoop& host,
     overlay.set_game_running(true);
     overlay.set_boot_status({});
     renderer.gx_backend().set_external_live_active(true);
-    fzgx::set_vi_retrace_hook([&host, &shutdown_app] {
+    fzgx::set_vi_retrace_hook([&host, &config, &shutdown_app] {
         fzgx::global_gx_state().set_interpolation_alpha(1.0f);
         if (!host.run_frame(false)) {
             shutdown_app();
             std::exit(0);
         }
+        const FzgxCheatFlags cheat_flags{
+            config.cheats.unlock_all_vehicles,
+            config.cheats.unlock_all_parts,
+            config.cheats.unlock_all_courses,
+            config.cheats.unlock_all_story,
+            config.cheats.unlock_all_extras,
+            config.cheats.max_tickets,
+            config.cheats.infinite_energy,
+        };
+        fzgx_cheats_apply(&cheat_flags);
     });
     fzgx::set_vi_interp_hook([&host, &config, &shutdown_app](float alpha) -> bool {
         if (!config.frame_interpolation || (config.target_fps > 0 && config.target_fps <= 60)) {
@@ -648,7 +700,7 @@ int main(int argc, char* argv[]) {
             const char* rom = nullptr;
             int max_frames = 180;
             bool auto_advance = false;
-            int dump_gx_frame = -1;
+            std::vector<int> dump_gx_frames;
             const char* card_dir = nullptr;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 rom = argv[++i];
@@ -661,7 +713,7 @@ int main(int argc, char* argv[]) {
                     auto_advance = true;
                     ++i;
                 } else if (std::strcmp(argv[i + 1], "--dump-gx-frame") == 0 && i + 2 < argc) {
-                    dump_gx_frame = std::atoi(argv[i + 2]);
+                    dump_gx_frames.push_back(std::atoi(argv[i + 2]));
                     i += 2;
                 } else if (std::strcmp(argv[i + 1], "--card-dir") == 0 && i + 2 < argc) {
                     card_dir = argv[i + 2];
@@ -670,7 +722,7 @@ int main(int argc, char* argv[]) {
                     break;
                 }
             }
-            return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frame, card_dir);
+            return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frames, card_dir);
         }
         if (std::strcmp(argv[i], "--inspect-asset") == 0 && i + 2 < argc) {
             return run_inspect_asset(argv[i + 1], argv[i + 2]);

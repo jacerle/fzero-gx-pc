@@ -554,6 +554,7 @@ endif()
 add_library(fzgx_boot STATIC
     src/boot/boot.c
     src/boot/game_main_port.c
+    src/decomp_port/cheats_bridge.c
 )
 target_link_libraries(fzgx_boot PUBLIC fzgx_decomp)
 if(NOT MSVC)

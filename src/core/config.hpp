@@ -53,6 +53,16 @@ struct BuiltinCrtSettings {
 BuiltinCrtSettings make_vga_crt_settings();
 BuiltinCrtSettings make_edtv_bvm_crt_settings();
 
+struct CheatSettings {
+    bool unlock_all_vehicles{false}; // All 41 machines (including AX racers)
+    bool unlock_all_parts{false};    // All 75 custom garage parts
+    bool unlock_all_courses{false};  // All cups, courses (incl. Diamond & AX), and Master class
+    bool unlock_all_story{false};    // All 9 Story chapters & difficulties
+    bool unlock_all_extras{false};   // All 41 pilot ending movies & shop music
+    bool max_tickets{false};         // 99,999 tickets (credits)
+    bool infinite_energy{false};     // Full boost/energy bar for Player 1 in races
+};
+
 struct ControllerPortConfig {
     bool enabled{true};
     std::string device_name{"Auto"};
@@ -108,6 +118,9 @@ struct AppConfig {
     std::string overlay_hotkey{"F1"};
     bool pause_when_overlay_open{true};
     bool show_fps_hud{true};
+
+    // Cheats
+    CheatSettings cheats{};
 
     // Controllers (Ports 1..4)
     std::vector<ControllerPortConfig> controllers{};

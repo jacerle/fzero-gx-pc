@@ -38,6 +38,7 @@ public:
     ~OverlayUI();
 
     bool is_overlay_open() const { return overlay_open_; }
+    bool is_menu_visible() const { return overlay_open_ || show_asset_setup_; }
     void set_overlay_open(bool open) { overlay_open_ = open; }
     void toggle_overlay() { overlay_open_ = !overlay_open_; }
 
@@ -64,6 +65,7 @@ private:
     void tab_shaders();
     void tab_controllers();
     void tab_audio_fmv();
+    void tab_cheats();
 
     void open_gma_bytes(std::span<const uint8_t> gma_bytes,
                         const std::optional<std::vector<uint8_t>>& tpl_bytes,
