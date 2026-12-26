@@ -42,21 +42,12 @@ modules:
       - -DFETCHCONTENT_SOURCE_DIR_VOLK=/run/build/fzero-gx-pc/third_party_src/volk
       - -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/run/build/fzero-gx-pc/third_party_src/nlohmann_json
       - -DFETCHCONTENT_SOURCE_DIR_IMGUI=/run/build/fzero-gx-pc/third_party_src/imgui
-      - -DFZGX_DECOMP_DIR=/run/build/fzero-gx-pc/third_party_src/fzero-gx-decomp
     sources:
       - type: dir
         path: ../..
         skip:
           - build
           - .flatpak-builder
-          - .git
-      # Local R1-R7 decomp sibling tree; switch to type: git once upstream R1-R7 is pushed.
-      - type: dir
-        path: ../../../fzero-gx-decomp
-        dest: third_party_src/fzero-gx-decomp
-        skip:
-          - build
-          - orig
           - .git
       - type: git
         url: https://github.com/KhronosGroup/Vulkan-Headers.git

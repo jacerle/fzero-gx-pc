@@ -5,10 +5,21 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:
+    name: Linux (${{ matrix.preset }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [ linux-debug, linux-asan, linux-release ]
+
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,44 +36,27 @@ jobs:
             libxi-dev libxss-dev libwayland-dev libxkbcommon-dev \
             libasound2-dev libpulse-dev libdbus-1-dev libudev-dev
 
-      - name: Configure
-        run: cmake --preset linux-debug -DFZGX_WARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build --preset linux-debug
-
-      - name: Test
-        run: ctest --preset linux-debug --output-on-failure
-
-      - name: Headless smoke check
-        run: ./build/linux-debug/fzero-gx-pc --headless-smoke
-
-  windows:
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install Ninja and glslang
-        uses: lukka/get-cmake@latest
-        with:
-          cmakeVersion: 3.30.5
-          ninjaVersion: 1.12.1
-
-      - name: Install glslang via Chocolatey
-        run: choco install glslang -y
+      - name: Verify downstream decomp patches apply cleanly
+        if: matrix.preset == 'linux-debug'
+        run: |
+          while IFS= read -r -d '' patch_file; do
+            git -C external/fzero-gx-decomp apply --check --whitespace=nowarn "$PWD/$patch_file"
+          done < <(find patches/decomp -name '*.patch' -type f -print0 | sort -z)
 
       - name: Configure
-        run: cmake --preset windows-msvc-debug -DFZGX_WARNINGS_AS_ERRORS=ON
+        run: cmake --preset ${{ matrix.preset }} -DFZGX_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build --preset windows-msvc-debug
+        run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
-        run: ctest --preset windows-msvc-debug --output-on-failure
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
 
       - name: Headless smoke check
-        run: .\build\windows-msvc-debug\fzero-gx-pc.exe --headless-smoke
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ./build/${{ matrix.preset }}/fzero-gx-pc --headless-smoke

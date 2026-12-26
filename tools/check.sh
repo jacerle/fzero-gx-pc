@@ -2,7 +2,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DECOMP_DIR="${FZGX_DECOMP_DIR:-/home/erlend/Projects/fzero-gx-decomp}"
+if [[ -n "${FZGX_DECOMP_DIR:-}" ]]; then
+    DECOMP_DIR="$FZGX_DECOMP_DIR"
+elif [[ -d "$ROOT/external/fzero-gx-decomp/src" ]]; then
+    DECOMP_DIR="$ROOT/external/fzero-gx-decomp"
+else
+    DECOMP_DIR="/home/erlend/Projects/fzero-gx-decomp"
+fi
 PRESET="${FZGX_PRESET:-linux-debug}"
 BUILD_DIR="$ROOT/build/$PRESET"
 
