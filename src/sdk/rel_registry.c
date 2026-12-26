@@ -11,7 +11,7 @@
 #include <ctype.h>
 #include <string.h>
 
-#define FZGX_REL_MAX_ENTRIES 32u
+#define FZGX_REL_MAX_ENTRIES 64u
 
 static FzgxRelEntry s_entries[FZGX_REL_MAX_ENTRIES];
 static u32 s_entry_count;

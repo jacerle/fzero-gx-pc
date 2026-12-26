@@ -16,16 +16,21 @@ extern void SndReleaseVoice(u32 index);
 #include <dolphin/dsp.h>
 #include <dolphin/exi.h>
 #include <dolphin/os.h>
+#include <dolphin/os/OSAlloc.h>
 #include <dolphin/si.h>
 
 #include <assert.h>
 #include <string.h>
+#include <stdio.h>
 
 void fzgx_test_native_sdk(void);
 void fzgx_test_boot_entry(void);
 
 /* arc.c declares ARCGetCurrentDir internally; the other ARC* APIs come from <dolphin/arc.h>. */
 BOOL ARCGetCurrentDir(ARCHandle *handle, char *path, u32 maxlen);
+/* F-Zero GX custom OSAlloc extensions defined in src/dol/os/heap.c. */
+long OSResizeAlloc(void *ptr, u32 size);
+long OSGetAllocCellSize(void *ptr);
 
 static void put_be32(u8 *p, u32 v) {
     p[0] = (u8)(v >> 24);
@@ -391,6 +396,9 @@ static void dummy_rel_epilog(void) {
 
 static void test_rel_registry(void) {
     const FzgxRelEntry *e;
+    static char names[48][24];
+    u32 i;
+
     fzgx_rel_reset();
     s_rel_prolog_calls = 0;
     s_rel_epilog_calls = 0;
@@ -402,7 +410,50 @@ static void test_rel_registry(void) {
     e->epilog();
     assert(s_rel_prolog_calls == 1 && s_rel_epilog_calls == 1);
     assert(fzgx_rel_find("fz.missing.rel") == NULL);
+
+    /* Ensure all 39+ static module registrations (13 modules x 3 regions) fit without silent drop. */
     fzgx_rel_reset();
+    for (i = 0u; i < 48u; i++) {
+        snprintf(names[i], sizeof(names[i]), "fze.mod%u.rel", (unsigned)i);
+        assert(fzgx_rel_register(names[i], dummy_rel_prolog, dummy_rel_epilog, NULL));
+    }
+    assert(fzgx_rel_find("fze.mod0.rel") != NULL);
+    assert(fzgx_rel_find("fze.mod47.rel") != NULL);
+    fzgx_rel_reset();
+}
+
+static void test_os_resize_alloc(void) {
+    static u8 arena[64 * 1024] __attribute__((aligned(32)));
+    void *heap_start;
+    OSHeapHandle heap;
+    void *buf;
+    long orig_size;
+    long shrunk_size;
+    long delta;
+
+    heap_start = OSInitAlloc(arena, arena + sizeof(arena), 1);
+    heap = OSCreateHeap(heap_start, arena + sizeof(arena));
+    assert(heap >= 0);
+    OSSetCurrentHeap(heap);
+
+    /* Match rob_load's shrink pattern: allocate buffer, inspect cell size, shrink via OSResizeAlloc. */
+    buf = OSAllocFromHeap(heap, 8192u);
+    assert(buf != NULL);
+    memset(buf, 0x5A, 8192u);
+    orig_size = OSGetAllocCellSize(buf);
+    assert(orig_size >= 8192);
+    assert(OSCheckHeap(heap) >= 0);
+
+    delta = OSResizeAlloc(buf, 2048u);
+    assert(delta < 0);
+    shrunk_size = OSGetAllocCellSize(buf);
+    assert(shrunk_size < orig_size);
+    assert(shrunk_size >= 2048);
+    assert(OSCheckHeap(heap) >= 0);
+
+    OSFreeToHeap(heap, buf);
+    assert(OSCheckHeap(heap) >= 0);
+    OSDestroyHeap(heap);
 }
 
 static void test_sasnd_track_release(void) {
@@ -436,6 +487,7 @@ void fzgx_test_native_sdk(void) {
     test_os_thread_cache();
     test_ai_dsp_exi_si_lg();
     test_rel_registry();
+    test_os_resize_alloc();
     test_sasnd_track_release();
 }
 

@@ -159,14 +159,19 @@ DECLARE_REL_MODULE(car_colchg);
 DECLARE_REL_MODULE(movie);
 DECLARE_REL_MODULE(movie_module);
 
-#define REGISTER_REL_NAMES(mod)                                                                \
-    do {                                                                                       \
-        fzgx_rel_register("fze." #mod ".rel", fzgx_rel_##mod##_prolog, fzgx_rel_##mod##_epilog, \
-                          NULL);                                                               \
-        fzgx_rel_register("fzp." #mod ".rel", fzgx_rel_##mod##_prolog, fzgx_rel_##mod##_epilog, \
-                          NULL);                                                               \
-        fzgx_rel_register("fz." #mod ".rel", fzgx_rel_##mod##_prolog, fzgx_rel_##mod##_epilog, \
-                          NULL);                                                               \
+#define REGISTER_REL_ONE(path_lit, mod)                                                     \
+    do {                                                                                    \
+        if (!fzgx_rel_register((path_lit), fzgx_rel_##mod##_prolog, fzgx_rel_##mod##_epilog, \
+                               NULL)) {                                                     \
+            OSPanic(__FILE__, __LINE__, "static rel registry overflow: %s\n", (path_lit));  \
+        }                                                                                   \
+    } while (0)
+
+#define REGISTER_REL_NAMES(mod)                     \
+    do {                                            \
+        REGISTER_REL_ONE("fze." #mod ".rel", mod);  \
+        REGISTER_REL_ONE("fzp." #mod ".rel", mod);  \
+        REGISTER_REL_ONE("fz." #mod ".rel", mod);   \
     } while (0)
 
 static void register_all_static_rels(void) {

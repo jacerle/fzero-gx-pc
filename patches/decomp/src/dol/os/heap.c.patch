@@ -9,3 +9,25 @@
      start = (void *)(((uintptr_t)start + ALIGNMENT - 1) & ~(ALIGNMENT - 1));
      end = (void *)((uintptr_t)end & ~(ALIGNMENT - 1));
      hd = HeapArray;
+@@ -166,7 +166,7 @@ long OSCheckHeap(int heap) {
+         CHECK(0x370, cell->next == NULL || (char*) cell + cell->size < (char*) cell->next);
+ 
+         ftotal += cell->size;
+-        free += cell->size - sizeof(Cell);
++        free += cell->size - HEADERSIZE;
+         CHECK(0x374, 0 < ftotal && ftotal <= hd->size);
+     }
+ 
+@@ -383,10 +383,11 @@ long OSResizeAllocFileLine(void *ptr, u32 size, const char *file, int line) {
+     heap = CurrHeap;
+     OSEnterHeapContext(0);
+     hd = &HeapArray[heap];
+-    cell = (Cell *)ptr - 1;
++    cell = (Cell *)((u8 *)ptr - HEADERSIZE);
+     oldSize = cell->size;
+     next = (Cell *)((u8 *)cell + oldSize);
+     if (DLLookup(hd->free, next) == NULL && oldSize <= size + MINOBJSIZE) {
++        OSLeaveHeapContext();
+         return 0;
+     }
+     hd->allocated = DLExtract(hd->allocated, cell);

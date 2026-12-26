@@ -4,7 +4,7 @@ Mechanical checks (`-Wall -Wextra -Wpedantic -Werror` on port code via `FZGX_WAR
 
 ## Downstream Overlays
 - Keep each `patches/decomp/<relative-path>.patch` minimal and focused on 64-bit/host-endian portability or documented retail crash guards (`PLATFORM_BOUNDARY.md`).
-- Replace hardcoded 32-bit byte-offset indexing (`((u8 *)ptr)[0x...]`) into pointer-bearing decomp structs with named struct fields so 64-bit pointer growth never silently reads the wrong member.
+- Replace hardcoded 32-bit byte-offset indexing (`((u8 *)ptr)[0x...]`) into pointer-bearing decomp structs with named struct fields, and use `(u8 *)ptr - HEADERSIZE` rather than `(Header *)ptr - 1` when a pointer-bearing header struct's `sizeof` differs from its aligned header size on 64-bit (e.g. `Cell` in `heap.c`).
 - Patch single-threaded busy-waits on interrupt/AX/VI callback flags with `OSGetTick()` timeouts (e.g. `sound_wait_callback()`) to invoke or pump the callback synchronously instead of spinning into timeout/restart paths.
 - Keep paired display-mode queries in lockstep (e.g. `screen_is_wide()` and `screen_get_mode()` in `prog.c.patch`) so widescreen UI placement and `SPRITE_WIDE_ANCHOR` scaling agree.
 - Guard integer divisions/modulos in decomp TUs before dividing (PowerPC `divw` silently returns 0 instead of trapping, whereas x86-64 `idiv` raises `SIGFPE` — e.g. `prog->branch_record_count > 1` before `ai->lane % (prog->branch_record_count - 1)` in `enemy_ctrl.c.patch`), preserve signed integer types when adding guards (`s32 rc` for `-960 / rc` in `sasnd_voice.c.patch`), and return `""` instead of `NULL` from string helpers passed to `sprintf("%s...")` to match PowerPC/MSL instead of glibc's `"(null)"`.
