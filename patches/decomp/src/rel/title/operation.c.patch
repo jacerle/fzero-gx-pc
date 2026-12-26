@@ -1,0 +1,18 @@
+--- a/src/rel/title/operation.c
++++ b/src/rel/title/operation.c
+@@ -22,6 +22,7 @@
+ #include "rel/main_rel/burner_api.h"
+ #include "rel/main_rel/spline_c_api.h"
+ #include "dol/lg.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: GC big-endian MachineRecord deserialization */
+ #include "rel/main_rel/camera_api.h"
+ #include "rel/main_rel/car_api.h"
+ #include "rel/main_rel/enemy_ctrl_api.h"
+@@ -400,6 +401,7 @@
+                     read_value = OP_READ(8);
+                     ((u8 *)&game_get_machine_records_ptr()[i])[j] = read_value;
+                 }
++                fzgx_machine_record_bswap(&game_get_machine_records_ptr()[i]); /* fzgx-pc: GC big-endian -> host order */
+                 src = (u8 *)&game_get_machine_records_ptr()[i].entrant;
+                 mem_util_copy(&info[k], src, 12);
+             } else {

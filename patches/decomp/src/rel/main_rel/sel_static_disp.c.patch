@@ -1,0 +1,11 @@
+--- a/src/rel/main_rel/sel_static_disp.c
++++ b/src/rel/main_rel/sel_static_disp.c
+@@ -5740,7 +5740,7 @@
+ char sels_caption_difficulty_jpn[] = "\223\357\210\325\223x\201F";
+ char sels_caption_difficulty[] = "Difficulty:";
+ #endif
+-u32 sels_str_difficulty_star = 0x819A0000U;
++char sels_str_difficulty_star[4] = "\x81\x9A"; /* fzgx-pc: host-endian Shift-JIS star string */
+ 
+ /* REVIEW NOTE: the clamps are inferred. The first rate is worked out once (sels_clamp); the others are
+    worked out again at each use (the macros). */

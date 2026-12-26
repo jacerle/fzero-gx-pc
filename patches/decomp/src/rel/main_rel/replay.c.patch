@@ -1,0 +1,25 @@
+--- a/src/rel/main_rel/replay.c
++++ b/src/rel/main_rel/replay.c
+@@ -13,6 +13,7 @@
+ #include "dolphin/os/OSError.h"
+ #include "rel/main_rel/heap.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: GC big-endian MachineRecord serialization */
+ #include "game/machine_record.h"
+ #include "game/replay_state.h"
+ #include "ppc_intrinsics.h"
+@@ -694,12 +695,14 @@
+             has_record = (record_flags & MACHINE_IN_USE) != 0;
+             replay_write_bits(stream, bit_pos, has_record, 1, 0x8C000);
+             if (has_record != 0) {
++                fzgx_machine_record_bswap(&game_get_machine_records_ptr()[i]); /* fzgx-pc: host -> GC big-endian */
+                 index = 0;
+                 do {
+                     records = (u8 *)game_get_machine_records_ptr();
+                     ghostOffset = record_offset + index;
+                     replay_write_bits(stream, bit_pos, records[ghostOffset], 8, 0x8C000);
+                 } while (++index < sizeof(MachineRecord));
++                fzgx_machine_record_bswap(&game_get_machine_records_ptr()[i]); /* fzgx-pc: restore host order */
+             }
+             human_count++;
+         }

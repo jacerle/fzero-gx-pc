@@ -1,0 +1,18 @@
+--- a/src/rel/replay/replay_mode.c
++++ b/src/rel/replay/replay_mode.c
+@@ -19,6 +19,7 @@
+ #include "dol/mem_util.h"
+ #include "rel/main_rel/heap.h"
+ #include "types.h"
++#include "fzgx_port/decomp_host_order.h" /* fzgx-pc: GC big-endian MachineRecord deserialization */
+ #include "game/race_state.h"
+ #include "game/vec3.h"
+ #include "dolphin/gx/GXStruct.h"
+@@ -142,6 +143,7 @@
+                 for (j = 0; j < 0x81C0; j++) {
+                     ((u8 *)&game_get_machine_records_ptr()[i])[j] = replay_read_bits(replay_mode_stream, &replay_mode_bit_pos, 8);
+                 }
++                fzgx_machine_record_bswap(&game_get_machine_records_ptr()[i]); /* fzgx-pc: GC big-endian -> host order */
+                 src = (u8 *)&game_get_machine_records_ptr()[i].entrant;
+                 mem_util_copy(&replay_mode_entrants[idx], src, 0xC);
+ #if VERSION != VERSION_JPN
