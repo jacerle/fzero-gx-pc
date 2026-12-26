@@ -93,6 +93,26 @@
  #if VERSION != VERSION_JPN
                      ((McFile *)ctx->work->fileBuffer)[ctx->entry_count - 1].corrupt = 0;
  #endif
+@@ -7751,17 +7769,17 @@
+         } else {
+             CardWork *w;
+             font_set_pos(320.0f , 120.0f );
+             font_print((memcard_captions [ids[0]][main_language]));
+-            w = memcard_slots [cardmask - 1].work;
++            w = memcard_slots[0].work; /* fzgx-pc: cardmask == 3 here; cardmask - 1 indexed memcard_slots[2] OOB */
+             if (!(w->flags & CARD_OVERWRITE)) {
+                 font_set_pos(320.0f , 200.0f );
+                 if (subs[0] != -1) {
+                     font_print((memcard_captions [subs[0]][main_language]));
+                 }
+             }
+             font_set_pos(320.0f , 280.0f );
+             font_print((memcard_captions [ids[1]][main_language]));
+-            w = memcard_slots [cardmask - 1].work;
++            w = memcard_slots[1].work; /* fzgx-pc: dual-slot dialog slot B */
+             if (!(w->flags & CARD_OVERWRITE)) {
+                 font_set_pos(320.0f , 360.0f );
+                 if (subs[1] != -1) {
 @@ -8014,14 +8032,14 @@
  
      strcpy((char *)dat_name, type_name);

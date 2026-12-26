@@ -368,6 +368,9 @@ set(FZGX_DECOMP_GNU_ERROR_FLAGS
     -Werror=implicit-function-declaration
     -Werror=incompatible-pointer-types
     -Werror=int-conversion
+    -Werror=address-of-packed-member
+    -Werror=sizeof-pointer-memaccess
+    -Werror=sizeof-pointer-div
 )
 add_library(fzgx_decomp_env INTERFACE)
 target_include_directories(fzgx_decomp_env INTERFACE
