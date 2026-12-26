@@ -47,6 +47,12 @@ RE_FILE_READ_CALL = re.compile(
     r"\b(?:alloc_read|archive_try_alloc_read|archive_open_start_addr|av_file_read|DVDRead(?:Prio|Async|AsyncPrio)?)\s*\("
 )
 
+# Bitmask-named variable used as an array index (e.g. lods[profile_state.rob_lod_mask],
+# where 0x80000000 * sizeof(elem) wrapped to 0 on 32-bit PPC but faults at +48 GiB on 64-bit)
+RE_MASK_INDEX = re.compile(
+    r"\[\s*(?:[A-Za-z_][\w.>\-]*\.)?(?:rob_lod_mask|lod_mask|color_mask)\s*\]"
+)
+
 
 def iter_effective_files(decomp_dir: pathlib.Path, overlay_dir: pathlib.Path, subdir: str):
     """Yield (rel_path, effective_path, is_patched) for every .c/.h under subdir."""
@@ -131,7 +137,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--decomp-dir", default="/home/erlend/Projects/fzero-gx-decomp")
     ap.add_argument("--build-dir", default="build/linux-debug")
-    ap.add_argument("--category", choices=["all", "grown", "byte-offset", "ptr-minus-1", "file-cast", "ptr-trunc"],
+    ap.add_argument("--category", choices=["all", "grown", "byte-offset", "ptr-minus-1", "file-cast", "ptr-trunc", "mask-index"],
                     default="all")
     ap.add_argument("--limit", type=int, default=40, help="Max items printed per category (0 = unlimited)")
     args = ap.parse_args()
@@ -164,6 +170,7 @@ def main() -> int:
     ptr_minus_ones: list[tuple[str, int, str, bool]] = []
     ptr_truncs: list[tuple[str, int, str, bool]] = []
     file_casts: list[tuple[str, int, str, str, bool]] = []
+    mask_indices: list[tuple[str, int, str, bool]] = []
 
     for rel, path, patched in iter_effective_files(decomp_dir, overlay_dir, "src"):
         if path.suffix != ".c":
@@ -180,6 +187,8 @@ def main() -> int:
                 ptr_minus_ones.append((str(rel), idx, stripped, patched))
             if RE_PTR_TRUNC.search(line):
                 ptr_truncs.append((str(rel), idx, stripped, patched))
+            if RE_MASK_INDEX.search(line):
+                mask_indices.append((str(rel), idx, stripped, patched))
             if grown_re and RE_FILE_READ_CALL.search(line):
                 # Check this line and the next 2 lines for a cast to a grown struct type
                 window = "\n".join(lines[max(0, idx - 2):min(len(lines), idx + 2)])
@@ -228,6 +237,13 @@ def main() -> int:
         show_list(
             "Explicit 32-bit casts of pointer expressions",
             ptr_truncs,
+            lambda x: f"{x[0]}:{x[1]}{' [patched]' if x[3] else ''}: {x[2]}",
+        )
+
+    if args.category in ("all", "mask-index"):
+        show_list(
+            "Bitmask variables used as array subscripts (32-bit wraparound hazard)",
+            mask_indices,
             lambda x: f"{x[0]}:{x[1]}{' [patched]' if x[3] else ''}: {x[2]}",
         )
 
