@@ -1967,8 +1967,12 @@ void test_preinstalled_shader_presets(const std::filesystem::path& tmp) {
         assert(shader_refs >= 2);
     }
 
-    // High-res preset auto-configures minimum 2x supersampled internal res and disables FSR.
+    // Default config starts new players on NewPixie-CRT via librashader.
     fzgx::AppConfig cfg = fzgx::make_default_config();
+    assert(cfg.shader_backend == fzgx::ShaderBackendMode::Librashader);
+    assert(cfg.librashader_preset_id == "newpixie-crt-highres");
+
+    // High-res preset auto-configures minimum 2x supersampled internal res and disables FSR.
     cfg.internal_resolution_scale = 1;
     cfg.fsr_enabled = true;
     assert(fzgx::select_preinstalled_librashader_preset(cfg, "crt-hyllian-highres"));

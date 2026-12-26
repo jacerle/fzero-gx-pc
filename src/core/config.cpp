@@ -102,7 +102,7 @@ bool load_config(const std::filesystem::path& file_path, AppConfig& out_config, 
 
         out_config.shader_backend = enum_from_int(
             j.value("shader_backend", static_cast<int>(out_config.shader_backend)),
-            ShaderBackendMode::BuiltinCrt, 0, 2);
+            ShaderBackendMode::Librashader, 0, 2);
         out_config.librashader_dll_path =
             j.value("librashader_dll_path", out_config.librashader_dll_path);
         out_config.librashader_preset_path =

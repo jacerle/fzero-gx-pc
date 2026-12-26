@@ -1506,7 +1506,7 @@ void OverlayUI::tab_shaders() {
         if (config_.shader_backend == ShaderBackendMode::Librashader &&
             config_.librashader_preset_id.empty() &&
             config_.librashader_preset_path.empty()) {
-            select_preinstalled_librashader_preset(config_, "crt-hyllian-highres");
+            select_preinstalled_librashader_preset(config_, "newpixie-crt-highres");
         }
         config_dirty_ = true;
         renderer_.apply_video_config(config_);

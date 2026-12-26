@@ -102,9 +102,9 @@ struct AppConfig {
     int window_height{720};
 
     // Shaders & Post-FX
-    ShaderBackendMode shader_backend{ShaderBackendMode::BuiltinCrt};
+    ShaderBackendMode shader_backend{ShaderBackendMode::Librashader};
     std::string librashader_dll_path{};
-    std::string librashader_preset_id{"crt-hyllian-highres"}; // Empty = custom librashader_preset_path
+    std::string librashader_preset_id{"newpixie-crt-highres"}; // Empty = custom librashader_preset_path
     std::string librashader_preset_path{};
     bool librashader_feed_480p{false};
     std::map<std::string, float> librashader_params{};
