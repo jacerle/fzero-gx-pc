@@ -21,3 +21,8 @@
 ## Port Boundary
 
 - Place port adaptations to decomp TUs in `patches/decomp/<path>.patch` (`diff -u` with `a/` and `b/` prefixes) or `src/decomp_port/`; `./tools/check.sh` rejects modifications inside `/home/erlend/Projects/fzero-gx-decomp`.
+
+## Commits & Releases
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `ci:`, `docs:`, `refactor:`, `test:`, etc.) for all commit messages.
+- Always write clear, human-readable release notes for every GitHub release, including point releases (`v0.1.x`).
