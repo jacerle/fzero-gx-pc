@@ -1583,10 +1583,13 @@ void GXPokeZMode(GXBool compare_enable, GXCompare func, GXBool update_enable) {
 }
 
 void GXPeekARGB(u16 x, u16 y, u32 *color) {
-    (void)x;
-    (void)y;
     if (color != NULL) {
-        u32 c = s_copy_clear_argb;
+        u32 c = 0;
+        if (fzgx_gx_peek_argb(x, y, s_poke_alpha_read, &c)) {
+            *color = c;
+            return;
+        }
+        c = s_copy_clear_argb;
         if (s_poke_alpha_read == GX_READ_00) {
             c &= 0x00FFFFFFu;
         } else if (s_poke_alpha_read == GX_READ_FF) {
@@ -1597,9 +1600,12 @@ void GXPeekARGB(u16 x, u16 y, u32 *color) {
 }
 
 void GXPeekZ(u16 x, u16 y, u32 *z) {
-    (void)x;
-    (void)y;
     if (z != NULL) {
+        u32 depth = 0;
+        if (fzgx_gx_peek_z(x, y, &depth)) {
+            *z = depth;
+            return;
+        }
         *z = s_copy_clear_z;
     }
 }

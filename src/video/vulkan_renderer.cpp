@@ -563,7 +563,7 @@ bool VulkanRenderer::create_offscreen_target(uint32_t width, uint32_t height, st
     dici.arrayLayers = 1;
     dici.samples = VK_SAMPLE_COUNT_1_BIT;
     dici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    dici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    dici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     dici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(device_, &dici, nullptr, &offscreen_depth_image_) != VK_SUCCESS) {
         if (error_out) *error_out = "Failed creating offscreen depth image.";

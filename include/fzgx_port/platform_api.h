@@ -105,6 +105,8 @@ void fzgx_gx_set_efb_size(uint32_t width, uint32_t height);
 void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t src_y,
                               uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
                               bool clear_efb, uint32_t copy_fmt);
+bool fzgx_gx_peek_argb(uint16_t x, uint16_t y, uint8_t alpha_read_mode, uint32_t* out_argb);
+bool fzgx_gx_peek_z(uint16_t x, uint16_t y, uint32_t* out_z);
 
 /* --- Video / Hor+ Widescreen & Frame Interpolation Queries --- */
 float fzgx_video_get_aspect_ratio(void);

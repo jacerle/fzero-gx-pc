@@ -194,6 +194,8 @@ private:
     bool upload_rgba_texture_mips(const std::vector<GxDecodedMip>& mips,
                                   GpuTexture& out_tex);
     bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi);
+    bool ensure_efb_readback_slot(uint32_t fi, uint32_t width, uint32_t height, bool need_downscale);
+    void destroy_efb_readback_resources();
     void destroy_texture(GpuTexture& tex);
 
     VkSampler get_or_create_sampler(const GxTexSamplerState& state);
@@ -223,7 +225,8 @@ private:
                                     VkImageView offscreen_depth_view,
                                     uint32_t width,
                                     uint32_t height,
-                                    const GxFrameCommands& frame);
+                                    const GxFrameCommands& frame,
+                                    bool allow_efb_readback);
     void record_gma_frame_commands(VkCommandBuffer cmd,
                                    uint32_t fi,
                                    VkImage offscreen_image,
@@ -248,6 +251,8 @@ private:
     bool supports_wireframe_{false};
     bool supports_logic_op_{false};
     bool supports_anisotropy_{false};
+    bool supports_color_blit_{false};
+    bool supports_depth_blit_{false};
     float max_anisotropy_{1.0f};
     VkDeviceSize min_ubo_align_{256};
 
@@ -294,6 +299,19 @@ private:
     std::unordered_map<uint64_t, CachedLiveMaterial> live_mat_cache_;
     std::array<std::vector<GpuTexture>, kFramesInFlight> retired_live_textures_{};
     std::array<std::vector<VkDescriptorSet>, kFramesInFlight> retired_live_desc_sets_{};
+
+    struct EfbReadbackSlot {
+        GpuBuffer color_buf{};
+        GpuBuffer depth_buf{};
+        GpuTexture downscale_color{};
+        GpuTexture downscale_depth{};
+        uint32_t width{0};
+        uint32_t height{0};
+        uint32_t efb_w{640};
+        uint32_t efb_h{480};
+        bool pending{false};
+    };
+    std::array<EfbReadbackSlot, kFramesInFlight> efb_readback_slots_{};
 
     std::vector<GpuModel> scene_models_;
     std::vector<GxViewerModelSummary> model_summaries_;

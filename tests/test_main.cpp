@@ -2622,6 +2622,109 @@ void test_gx_fog_range_adj_and_bp_fog() {
     gx.end_frame();
 }
 
+struct TestGxColor {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+};
+extern "C" void GXSetCopyClear(TestGxColor clear_clr, uint32_t clear_z);
+extern "C" void GXPokeAlphaRead(int mode);
+extern "C" void GXPeekARGB(uint16_t x, uint16_t y, uint32_t* color);
+extern "C" void GXPeekZ(uint16_t x, uint16_t y, uint32_t* z);
+
+void test_gx_efb_cpu_readback() {
+    fzgx::GxStateProcessor gx;
+    gx.reset_state();
+
+    // 1. Before any GPU readback snapshot is published, peek returns false and arms demand.
+    assert(!gx.consume_efb_readback_demand());
+    uint32_t argb = 0;
+    uint32_t z24 = 0;
+    assert(!gx.peek_efb_argb(10, 20, 2 /* GX_READ_NONE */, argb));
+    assert(!gx.peek_efb_z(10, 20, z24));
+    assert(gx.consume_efb_readback_demand());
+
+    // Drain keepalive window and verify readback goes dormant when unused.
+    for (int i = 0; i < 64; ++i) {
+        (void)gx.consume_efb_readback_demand();
+    }
+    assert(!gx.consume_efb_readback_demand());
+
+    // 2. Publish a 4x2 D32_SFLOAT + RGBA8 snapshot representing a 4x2 EFB.
+    const std::array<uint8_t, 4 * 2 * 4> rgba = {
+        // Row 0: (0,0) (1,0) (2,0) (3,0)
+        0x11, 0x22, 0x33, 0x44,
+        0xAA, 0xBB, 0xCC, 0xDD,
+        0xFF, 0x00, 0x80, 0x00,
+        0x10, 0x20, 0x30, 0xFF,
+        // Row 1: (0,1) (1,1) (2,1) (3,1)
+        0x01, 0x02, 0x03, 0x04,
+        0x55, 0x66, 0x77, 0x88,
+        0x99, 0xAA, 0xBB, 0xCC,
+        0xDE, 0xAD, 0xBE, 0xEF,
+    };
+    const std::array<float, 4 * 2> depth_f32 = {
+        0.0f, 0.5f, 1.0f, 0.25f,
+        -0.5f, 1.5f, std::numeric_limits<float>::quiet_NaN(), 0.75f,
+    };
+    gx.publish_efb_readback_rgba_d32f(4, 2, 4, 2, rgba.data(), depth_f32.data());
+
+    // Alpha read modes: GX_READ_00 (0), GX_READ_FF (1), GX_READ_NONE (2)
+    assert(gx.peek_efb_argb(0, 0, 2, argb) && argb == 0x44112233u);
+    assert(gx.peek_efb_argb(0, 0, 0, argb) && argb == 0x00112233u);
+    assert(gx.peek_efb_argb(0, 0, 1, argb) && argb == 0xFF112233u);
+    assert(gx.peek_efb_argb(1, 0, 2, argb) && argb == 0xDDAABBCCu);
+    // Out-of-bounds coordinates clamp cleanly to the bottom-right pixel (3, 1).
+    assert(gx.peek_efb_argb(999, 999, 2, argb) && argb == 0xEFDEADBEu);
+
+    // Depth24 conversion & clamping
+    assert(gx.peek_efb_z(0, 0, z24) && z24 == 0x000000u);
+    assert(gx.peek_efb_z(1, 0, z24) && std::abs(static_cast<int32_t>(z24) - 0x800000) <= 1);
+    assert(gx.peek_efb_z(2, 0, z24) && z24 == 0xFFFFFFu);
+    assert(gx.peek_efb_z(0, 1, z24) && z24 == 0x000000u); // negative clamped to 0
+    assert(gx.peek_efb_z(1, 1, z24) && z24 == 0xFFFFFFu); // >1 clamped to max z24
+    assert(gx.peek_efb_z(2, 1, z24) && z24 == 0xFFFFFFu); // NaN falls back to far (1.0)
+
+    // 3. Publish D24_UNORM_S8_UINT with 2x internal resolution scaling (8x4 buffer for 4x2 EFB).
+    std::vector<uint8_t> rgba_2x(8 * 4 * 4, 0);
+    std::vector<uint32_t> depth_d24(8 * 4, 0);
+    // Write a distinct pixel at hi-res (5, 3) which corresponds to EFB (2, 1) -> ((2.5)*2=5, (1.5)*2=3).
+    const size_t hi_idx = 3u * 8u + 5u;
+    rgba_2x[hi_idx * 4 + 0] = 0x12;
+    rgba_2x[hi_idx * 4 + 1] = 0x34;
+    rgba_2x[hi_idx * 4 + 2] = 0x56;
+    rgba_2x[hi_idx * 4 + 3] = 0x78;
+    depth_d24[hi_idx] = 0xAB123456u; // upper 8 stencil bits must be masked off
+    gx.publish_efb_readback_rgba_d24(8, 4, 4, 2, rgba_2x.data(), depth_d24.data());
+    assert(gx.peek_efb_argb(2, 1, 2, argb) && argb == 0x78123456u);
+    assert(gx.peek_efb_z(2, 1, z24) && z24 == 0x123456u);
+
+    // 4. End-to-end GXPeekZ / GXPeekARGB SDK host calls through global_gx_state().
+    auto& g = fzgx::global_gx_state();
+    g.reset_state();
+    GXSetCopyClear(TestGxColor{0x20, 0x40, 0x60, 0x80}, 0x00ABCDEFu);
+    GXPokeAlphaRead(2 /* GX_READ_NONE */);
+    uint32_t sdk_c = 0;
+    uint32_t sdk_z = 0;
+    // Fallback when no readback snapshot exists yet
+    GXPeekARGB(0, 0, &sdk_c);
+    GXPeekZ(0, 0, &sdk_z);
+    assert(sdk_c == 0x80204060u);
+    assert(sdk_z == 0x00ABCDEFu);
+
+    // Live readback once published
+    g.publish_efb_readback_rgba_d32f(4, 2, 4, 2, rgba.data(), depth_f32.data());
+    GXPeekARGB(1, 0, &sdk_c);
+    GXPeekZ(3, 0, &sdk_z);
+    assert(sdk_c == 0xDDAABBCCu);
+    assert(std::abs(static_cast<int32_t>(sdk_z) - 0x400000) <= 1);
+    GXPokeAlphaRead(1 /* GX_READ_FF */);
+    GXPeekARGB(2, 0, &sdk_c);
+    assert(sdk_c == 0xFFFF0080u);
+    g.clear_efb_readback();
+}
+
 } // namespace
 
 int main() {
@@ -2659,6 +2762,7 @@ int main() {
     test_gx_paletted_textures_and_tlut();
     test_gx_mipmap_chain_decoding();
     test_gx_fog_range_adj_and_bp_fog();
+    test_gx_efb_cpu_readback();
     test_perf_logger(tmp);
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();

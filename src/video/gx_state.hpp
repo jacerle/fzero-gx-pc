@@ -3,6 +3,7 @@
 #include "assets/gma_model.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <span>
@@ -397,6 +398,24 @@ public:
     void set_efb_size(uint32_t width, uint32_t height);
     void request_efb_copy(const GxEfbCopyCommand& cmd);
 
+    // EFB CPU readback (GXPeekARGB / GXPeekZ)
+    void publish_efb_readback_rgba_d32f(uint32_t buf_w,
+                                        uint32_t buf_h,
+                                        uint32_t efb_w,
+                                        uint32_t efb_h,
+                                        const uint8_t* rgba8,
+                                        const float* depth_f32);
+    void publish_efb_readback_rgba_d24(uint32_t buf_w,
+                                       uint32_t buf_h,
+                                       uint32_t efb_w,
+                                       uint32_t efb_h,
+                                       const uint8_t* rgba8,
+                                       const uint32_t* depth_d24);
+    bool peek_efb_argb(uint16_t x, uint16_t y, uint8_t alpha_read_mode, uint32_t& out_argb);
+    bool peek_efb_z(uint16_t x, uint16_t y, uint32_t& out_z24);
+    bool consume_efb_readback_demand();
+    void clear_efb_readback();
+
     // Raw GX FIFO stream submission (from C bridge fzgx_gx_fifo_*)
     void write_fifo_u8(uint8_t v);
     void write_fifo_be16(uint16_t v);
@@ -571,6 +590,19 @@ private:
     std::unordered_map<int32_t, TlutSourceData> tlut_sources_;
     std::unordered_map<uint16_t, LiveTlutDesc> tlut_slots_;
     uint64_t live_tlut_gen_{0};
+
+    // CPU-readable snapshot of the most recently completed GPU EFB color & depth buffers.
+    struct EfbReadbackSnapshot {
+        uint32_t width{0};
+        uint32_t height{0};
+        uint32_t efb_width{640};
+        uint32_t efb_height{480};
+        std::vector<uint8_t> rgba8;
+        std::vector<uint32_t> depth24;
+    };
+    mutable std::mutex efb_readback_mu_;
+    EfbReadbackSnapshot efb_readback_{};
+    std::atomic<uint32_t> efb_readback_keepalive_{0};
 };
 
 GxStateProcessor& global_gx_state();

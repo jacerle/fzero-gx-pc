@@ -409,6 +409,18 @@ void fzgx_gx_request_efb_copy(uint32_t target_efb_id, uint32_t src_x, uint32_t s
     cmd.use_gx_clear_color = true;
     fzgx::global_gx_state().request_efb_copy(cmd);
 }
+bool fzgx_gx_peek_argb(uint16_t x, uint16_t y, uint8_t alpha_read_mode, uint32_t* out_argb) {
+    if (!out_argb) {
+        return false;
+    }
+    return fzgx::global_gx_state().peek_efb_argb(x, y, alpha_read_mode, *out_argb);
+}
+bool fzgx_gx_peek_z(uint16_t x, uint16_t y, uint32_t* out_z) {
+    if (!out_z) {
+        return false;
+    }
+    return fzgx::global_gx_state().peek_efb_z(x, y, *out_z);
+}
 
 float fzgx_video_get_aspect_ratio(void) {
     return fzgx::g_video_aspect_ratio;

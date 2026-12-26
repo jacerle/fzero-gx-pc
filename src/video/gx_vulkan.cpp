@@ -978,6 +978,17 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
     cam_stride_ = align_up_dev(sizeof(GxCameraUboGpu), min_ubo_align_);
     tev_stride_ = align_up_dev(sizeof(GxTevUboGpu), min_ubo_align_);
 
+    VkFormatProperties cprops{};
+    vkGetPhysicalDeviceFormatProperties(phys, color_format_, &cprops);
+    supports_color_blit_ =
+        (cprops.optimalTilingFeatures & (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ==
+        (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    VkFormatProperties dprops{};
+    vkGetPhysicalDeviceFormatProperties(phys, depth_format_, &dprops);
+    supports_depth_blit_ =
+        (dprops.optimalTilingFeatures & (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ==
+        (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+
     vert_shader_ = create_shader_mod(device_, shaders::gx_3d_vert);
     frag_shader_ = create_shader_mod(device_, shaders::gx_3d_frag);
     if (!vert_shader_ || !frag_shader_) {
@@ -1146,6 +1157,9 @@ void GxVulkanBackend::destroy_scene_resources() {
         bucket.clear();
     }
     live_mat_cache_.clear();
+    for (auto& slot : efb_readback_slots_) {
+        slot.pending = false;
+    }
 
     if (mat_desc_pool_ != VK_NULL_HANDLE) {
         vkResetDescriptorPool(device_, mat_desc_pool_, 0);
@@ -1170,6 +1184,7 @@ void GxVulkanBackend::destroy_scene_resources() {
 void GxVulkanBackend::shutdown() {
     if (device_ == VK_NULL_HANDLE) return;
     destroy_scene_resources();
+    destroy_efb_readback_resources();
     destroy_texture(white_fallback_);
     destroy_texture(checker_fallback_);
 
@@ -1635,17 +1650,123 @@ void GxVulkanBackend::populate_live_demo_frame(uint32_t width,
     gx.end_frame();
 }
 
+void GxVulkanBackend::destroy_efb_readback_resources() {
+    for (auto& slot : efb_readback_slots_) {
+        destroy_buffer(slot.color_buf);
+        destroy_buffer(slot.depth_buf);
+        destroy_texture(slot.downscale_color);
+        destroy_texture(slot.downscale_depth);
+        slot.width = 0;
+        slot.height = 0;
+        slot.pending = false;
+    }
+}
+
+bool GxVulkanBackend::ensure_efb_readback_slot(uint32_t fi, uint32_t width, uint32_t height, bool need_downscale) {
+    if (width == 0u || height == 0u || fi >= kFramesInFlight) {
+        return false;
+    }
+    auto& slot = efb_readback_slots_[fi];
+    const VkDeviceSize needed_bytes = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * 4u;
+    if (slot.color_buf.buffer == VK_NULL_HANDLE || slot.color_buf.size < needed_bytes) {
+        destroy_buffer(slot.color_buf);
+        if (!create_buffer(needed_bytes,
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           slot.color_buf, nullptr, true)) {
+            return false;
+        }
+    }
+    if (slot.depth_buf.buffer == VK_NULL_HANDLE || slot.depth_buf.size < needed_bytes) {
+        destroy_buffer(slot.depth_buf);
+        if (!create_buffer(needed_bytes,
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           slot.depth_buf, nullptr, true)) {
+            return false;
+        }
+    }
+    if (need_downscale) {
+        auto ensure_downscale_img = [&](GpuTexture& tex, VkFormat fmt) -> bool {
+            if (tex.valid && tex.width == width && tex.height == height) {
+                return true;
+            }
+            destroy_texture(tex);
+            VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            ici.imageType = VK_IMAGE_TYPE_2D;
+            ici.format = fmt;
+            ici.extent = {width, height, 1};
+            ici.mipLevels = 1;
+            ici.arrayLayers = 1;
+            ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vkCreateImage(device_, &ici, nullptr, &tex.image) != VK_SUCCESS) {
+                return false;
+            }
+            VkMemoryRequirements req{};
+            vkGetImageMemoryRequirements(device_, tex.image, &req);
+            const uint32_t mem_idx = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (mem_idx == UINT32_MAX) {
+                destroy_texture(tex);
+                return false;
+            }
+            VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = mem_idx;
+            if (vkAllocateMemory(device_, &mai, nullptr, &tex.memory) != VK_SUCCESS ||
+                vkBindImageMemory(device_, tex.image, tex.memory, 0) != VK_SUCCESS) {
+                destroy_texture(tex);
+                return false;
+            }
+            tex.width = width;
+            tex.height = height;
+            tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            tex.valid = true;
+            return true;
+        };
+        if (!ensure_downscale_img(slot.downscale_color, color_format_) ||
+            !ensure_downscale_img(slot.downscale_depth, depth_format_)) {
+            return false;
+        }
+    }
+    return slot.color_buf.mapped != nullptr && slot.depth_buf.mapped != nullptr;
+}
+
 void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                                                  uint32_t fi,
                                                  VkImage offscreen_image,
                                                  VkImageView offscreen_view,
-                                                 VkImage,
+                                                 VkImage offscreen_depth_image,
                                                  VkImageView offscreen_depth_view,
                                                  uint32_t width,
                                                  uint32_t height,
-                                                 const GxFrameCommands& frame) {
+                                                 const GxFrameCommands& frame,
+                                                 bool allow_efb_readback) {
     last_efb_copies_ = frame.efb_copy_count;
     last_max_tev_stages_ = frame.max_tev_stages;
+
+    // Publish any completed EFB CPU readback from this frame slot now that its fence has signaled.
+    {
+        auto& rb = efb_readback_slots_[fi];
+        if (rb.pending) {
+            if (rb.color_buf.mapped && rb.depth_buf.mapped && rb.width > 0u && rb.height > 0u) {
+                if (depth_format_ == VK_FORMAT_D32_SFLOAT) {
+                    global_gx_state().publish_efb_readback_rgba_d32f(
+                        rb.width, rb.height, rb.efb_w, rb.efb_h,
+                        static_cast<const uint8_t*>(rb.color_buf.mapped),
+                        static_cast<const float*>(rb.depth_buf.mapped));
+                } else {
+                    global_gx_state().publish_efb_readback_rgba_d24(
+                        rb.width, rb.height, rb.efb_w, rb.efb_h,
+                        static_cast<const uint8_t*>(rb.color_buf.mapped),
+                        static_cast<const uint32_t*>(rb.depth_buf.mapped));
+                }
+            }
+            rb.pending = false;
+        }
+    }
 
     // Drain retired live textures and descriptor sets now that slot `fi` has completed on the GPU.
     for (auto& t : retired_live_textures_[fi]) {
@@ -2065,6 +2186,103 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
     if (pass_open) {
         vkCmdEndRendering(cmd);
     }
+
+    // On-demand, zero-stall async GPU -> CPU readback of the final EFB color & depth buffers
+    // for GXPeekARGB / GXPeekZ (sun/lens-flare occlusion, spotlights, screen effects).
+    if (allow_efb_readback && offscreen_depth_image != VK_NULL_HANDLE &&
+        global_gx_state().consume_efb_readback_demand()) {
+        const uint32_t efb_w = std::clamp(frame.efb_width, 1u, 1024u);
+        const uint32_t efb_h = std::clamp(frame.efb_height, 1u, 1024u);
+        const bool use_downscale =
+            supports_color_blit_ && supports_depth_blit_ && (width > efb_w || height > efb_h);
+        const uint32_t rw = use_downscale ? efb_w : width;
+        const uint32_t rh = use_downscale ? efb_h : height;
+
+        if (ensure_efb_readback_slot(fi, rw, rh, use_downscale)) {
+            auto& rb = efb_readback_slots_[fi];
+            const VkImageAspectFlags depth_barrier_aspect =
+                (depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT)
+                    ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                    : VK_IMAGE_ASPECT_DEPTH_BIT;
+
+            cmd_image_barrier(cmd, offscreen_image, VK_IMAGE_ASPECT_COLOR_BIT,
+                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            cmd_image_barrier(cmd, offscreen_depth_image, depth_barrier_aspect,
+                              VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                              VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+
+            VkImage color_src = offscreen_image;
+            VkImage depth_src = offscreen_depth_image;
+            if (use_downscale) {
+                cmd_image_barrier(cmd, rb.downscale_color.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                cmd_image_barrier(cmd, rb.downscale_depth.image, depth_barrier_aspect,
+                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+
+                VkImageBlit cblit{};
+                cblit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                cblit.srcOffsets[0] = {0, 0, 0};
+                cblit.srcOffsets[1] = {static_cast<int32_t>(width), static_cast<int32_t>(height), 1};
+                cblit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                cblit.dstOffsets[0] = {0, 0, 0};
+                cblit.dstOffsets[1] = {static_cast<int32_t>(rw), static_cast<int32_t>(rh), 1};
+                vkCmdBlitImage(cmd, offscreen_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               rb.downscale_color.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1, &cblit, VK_FILTER_NEAREST);
+
+                VkImageBlit dblit = cblit;
+                dblit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                dblit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                vkCmdBlitImage(cmd, offscreen_depth_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               rb.downscale_depth.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1, &dblit, VK_FILTER_NEAREST);
+
+                cmd_image_barrier(cmd, rb.downscale_color.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                cmd_image_barrier(cmd, rb.downscale_depth.image, depth_barrier_aspect,
+                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                color_src = rb.downscale_color.image;
+                depth_src = rb.downscale_depth.image;
+            }
+
+            VkBufferImageCopy cregion{};
+            cregion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            cregion.imageExtent = {rw, rh, 1};
+            vkCmdCopyImageToBuffer(cmd, color_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   rb.color_buf.buffer, 1, &cregion);
+
+            VkBufferImageCopy dregion{};
+            dregion.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            dregion.imageExtent = {rw, rh, 1};
+            vkCmdCopyImageToBuffer(cmd, depth_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   rb.depth_buf.buffer, 1, &dregion);
+
+            // Restore offscreen_image layout to COLOR_ATTACHMENT_OPTIMAL so record_frame_to_offscreen's
+            // final barrier to SHADER_READ_ONLY_OPTIMAL sees the expected oldLayout.
+            cmd_image_barrier(cmd, offscreen_image, VK_IMAGE_ASPECT_COLOR_BIT,
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                              VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+            rb.width = rw;
+            rb.height = rh;
+            rb.efb_w = efb_w;
+            rb.efb_h = efb_h;
+            rb.pending = true;
+        }
+    }
 }
 
 void GxVulkanBackend::record_gma_frame_commands(VkCommandBuffer cmd,
@@ -2220,7 +2438,11 @@ void GxVulkanBackend::record_frame_to_offscreen(VkCommandBuffer cmd,
                       VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
                       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
-    cmd_image_barrier(cmd, offscreen_depth_image, VK_IMAGE_ASPECT_DEPTH_BIT,
+    const VkImageAspectFlags depth_barrier_aspect =
+        (depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT)
+            ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+            : VK_IMAGE_ASPECT_DEPTH_BIT;
+    cmd_image_barrier(cmd, offscreen_depth_image, depth_barrier_aspect,
                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                       VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
                       VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -2236,11 +2458,11 @@ void GxVulkanBackend::record_frame_to_offscreen(VkCommandBuffer cmd,
             const GxFrameCommands interp_frame = global_gx_state().build_interpolated_frame(interp_alpha);
             record_live_frame_commands(
                 cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,
-                width, height, interp_frame);
+                width, height, interp_frame, false);
         } else {
             record_live_frame_commands(
                 cmd, fi, offscreen_image, offscreen_view, offscreen_depth_image, offscreen_depth_view,
-                width, height, global_gx_state().completed_frame());
+                width, height, global_gx_state().completed_frame(), true);
         }
     } else {
         record_gma_frame_commands(

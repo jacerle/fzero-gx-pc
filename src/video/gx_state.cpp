@@ -700,6 +700,7 @@ void GxStateProcessor::reset_state() {
     last_fifo_error_.clear();
     has_prev_completed_ = false;
     interp_alpha_ = 1.0f;
+    clear_efb_readback();
 }
 
 void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target_aspect, bool enable_hor_plus) {
@@ -721,6 +722,7 @@ void GxStateProcessor::begin_frame(uint32_t width, uint32_t height, float target
     fifo_staging_.clear();
     has_prev_completed_ = false;
     interp_alpha_ = 1.0f;
+    clear_efb_readback();
 }
 
 void GxStateProcessor::end_frame() {
@@ -2203,6 +2205,134 @@ bool GxStateProcessor::lookup_tlut(uint16_t tmem_offset, LiveTlutDesc& out) cons
     }
     out = it->second;
     return true;
+}
+
+namespace {
+
+inline uint32_t map_efb_readback_coord(uint16_t efb_coord, uint32_t efb_dim, uint32_t buf_dim) {
+    if (buf_dim == 0u) {
+        return 0u;
+    }
+    if (efb_dim == 0u || buf_dim == efb_dim) {
+        return std::min<uint32_t>(efb_coord, buf_dim - 1u);
+    }
+    const float scaled = (static_cast<float>(efb_coord) + 0.5f) *
+                         (static_cast<float>(buf_dim) / static_cast<float>(efb_dim));
+    const int32_t idx = static_cast<int32_t>(std::floor(scaled));
+    return static_cast<uint32_t>(std::clamp(idx, 0, static_cast<int32_t>(buf_dim - 1u)));
+}
+
+} // namespace
+
+void GxStateProcessor::publish_efb_readback_rgba_d32f(uint32_t buf_w,
+                                                      uint32_t buf_h,
+                                                      uint32_t efb_w,
+                                                      uint32_t efb_h,
+                                                      const uint8_t* rgba8,
+                                                      const float* depth_f32) {
+    if (buf_w == 0u || buf_h == 0u || !rgba8 || !depth_f32) {
+        return;
+    }
+    const size_t pixel_count = static_cast<size_t>(buf_w) * static_cast<size_t>(buf_h);
+    std::lock_guard lock(efb_readback_mu_);
+    efb_readback_.width = buf_w;
+    efb_readback_.height = buf_h;
+    efb_readback_.efb_width = std::max(1u, efb_w);
+    efb_readback_.efb_height = std::max(1u, efb_h);
+    efb_readback_.rgba8.resize(pixel_count * 4u);
+    std::memcpy(efb_readback_.rgba8.data(), rgba8, pixel_count * 4u);
+    efb_readback_.depth24.resize(pixel_count);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float d = depth_f32[i];
+        if (!std::isfinite(d)) {
+            d = 1.0f;
+        }
+        d = std::clamp(d, 0.0f, 1.0f);
+        const auto z24 = static_cast<uint32_t>(std::lround(d * 16777215.0f));
+        efb_readback_.depth24[i] = std::min(z24, 0x00FFFFFFu);
+    }
+}
+
+void GxStateProcessor::publish_efb_readback_rgba_d24(uint32_t buf_w,
+                                                     uint32_t buf_h,
+                                                     uint32_t efb_w,
+                                                     uint32_t efb_h,
+                                                     const uint8_t* rgba8,
+                                                     const uint32_t* depth_d24) {
+    if (buf_w == 0u || buf_h == 0u || !rgba8 || !depth_d24) {
+        return;
+    }
+    const size_t pixel_count = static_cast<size_t>(buf_w) * static_cast<size_t>(buf_h);
+    std::lock_guard lock(efb_readback_mu_);
+    efb_readback_.width = buf_w;
+    efb_readback_.height = buf_h;
+    efb_readback_.efb_width = std::max(1u, efb_w);
+    efb_readback_.efb_height = std::max(1u, efb_h);
+    efb_readback_.rgba8.resize(pixel_count * 4u);
+    std::memcpy(efb_readback_.rgba8.data(), rgba8, pixel_count * 4u);
+    efb_readback_.depth24.resize(pixel_count);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        efb_readback_.depth24[i] = depth_d24[i] & 0x00FFFFFFu;
+    }
+}
+
+bool GxStateProcessor::peek_efb_argb(uint16_t x, uint16_t y, uint8_t alpha_read_mode, uint32_t& out_argb) {
+    constexpr uint32_t kReadbackKeepaliveFrames = 30u;
+    efb_readback_keepalive_.store(kReadbackKeepaliveFrames, std::memory_order_relaxed);
+    std::lock_guard lock(efb_readback_mu_);
+    if (efb_readback_.width == 0u || efb_readback_.height == 0u || efb_readback_.rgba8.empty()) {
+        return false;
+    }
+    const uint32_t px = map_efb_readback_coord(x, efb_readback_.efb_width, efb_readback_.width);
+    const uint32_t py = map_efb_readback_coord(y, efb_readback_.efb_height, efb_readback_.height);
+    const size_t idx = (static_cast<size_t>(py) * efb_readback_.width + px) * 4u;
+    const uint8_t r = efb_readback_.rgba8[idx + 0u];
+    const uint8_t g = efb_readback_.rgba8[idx + 1u];
+    const uint8_t b = efb_readback_.rgba8[idx + 2u];
+    uint8_t a = efb_readback_.rgba8[idx + 3u];
+    if (alpha_read_mode == 0u) { // GX_READ_00
+        a = 0x00u;
+    } else if (alpha_read_mode == 1u) { // GX_READ_FF
+        a = 0xFFu;
+    }
+    out_argb = (static_cast<uint32_t>(a) << 24) |
+               (static_cast<uint32_t>(r) << 16) |
+               (static_cast<uint32_t>(g) << 8) |
+               static_cast<uint32_t>(b);
+    return true;
+}
+
+bool GxStateProcessor::peek_efb_z(uint16_t x, uint16_t y, uint32_t& out_z24) {
+    constexpr uint32_t kReadbackKeepaliveFrames = 30u;
+    efb_readback_keepalive_.store(kReadbackKeepaliveFrames, std::memory_order_relaxed);
+    std::lock_guard lock(efb_readback_mu_);
+    if (efb_readback_.width == 0u || efb_readback_.height == 0u || efb_readback_.depth24.empty()) {
+        return false;
+    }
+    const uint32_t px = map_efb_readback_coord(x, efb_readback_.efb_width, efb_readback_.width);
+    const uint32_t py = map_efb_readback_coord(y, efb_readback_.efb_height, efb_readback_.height);
+    const size_t idx = static_cast<size_t>(py) * efb_readback_.width + px;
+    out_z24 = efb_readback_.depth24[idx] & 0x00FFFFFFu;
+    return true;
+}
+
+bool GxStateProcessor::consume_efb_readback_demand() {
+    uint32_t cur = efb_readback_keepalive_.load(std::memory_order_relaxed);
+    while (cur > 0u) {
+        if (efb_readback_keepalive_.compare_exchange_weak(cur, cur - 1u, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void GxStateProcessor::clear_efb_readback() {
+    efb_readback_keepalive_.store(0u, std::memory_order_relaxed);
+    std::lock_guard lock(efb_readback_mu_);
+    efb_readback_.width = 0u;
+    efb_readback_.height = 0u;
+    efb_readback_.rgba8.clear();
+    efb_readback_.depth24.clear();
 }
 
 } // namespace fzgx
