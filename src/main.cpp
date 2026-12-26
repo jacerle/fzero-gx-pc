@@ -153,6 +153,28 @@ void install_crash_handler() {
 }
 #endif
 
+fzgx::PadState make_auto_advance_pad(int frame) {
+    fzgx::PadState p{};
+    p.connected = true;
+    // Scripted input sequence:
+    //  - Tap A, START, Left, A in rotation every 30 frames to pass Progressive,
+    //    Memory Card New File, Name Entry ("A" + START -> Left -> A -> Save GCI),
+    //    Title Screen (START), Main Menu (Grand Prix -> Cup -> Machine -> Race).
+    if (frame >= 320) {
+        const int step = (frame - 320) / 30;
+        const int phase = (frame - 320) % 30;
+        if (phase < 3) {
+            switch (step % 4) {
+            case 0: p.buttons = static_cast<uint16_t>(fzgx::kGcBtnA); break;
+            case 1: p.buttons = static_cast<uint16_t>(fzgx::kGcBtnStart); break;
+            case 2: p.buttons = static_cast<uint16_t>(fzgx::kGcBtnLeft); break;
+            case 3: p.buttons = static_cast<uint16_t>(fzgx::kGcBtnA); break;
+            }
+        }
+    }
+    return p;
+}
+
 int run_headless_boot(const char* rom_path_override,
                       int max_frames,
                       bool auto_advance,
@@ -160,7 +182,8 @@ int run_headless_boot(const char* rom_path_override,
                       const char* card_dir_override,
                       bool enable_perf_log,
                       const std::string& perf_log_path_override,
-                      float perf_spike_ms_override) {
+                      float perf_spike_ms_override,
+                      int force_course_id) {
     using namespace fzgx;
 #if defined(__linux__)
     install_crash_handler();
@@ -251,7 +274,7 @@ int run_headless_boot(const char* rom_path_override,
     const auto headless_start_tp = std::chrono::steady_clock::now();
     auto headless_last_tp = headless_start_tp;
     set_vi_retrace_hook([&frames, &last_mode, &last_submode, &input, &audio, &perf,
-                         headless_start_tp, &headless_last_tp, max_frames, auto_advance, &dump_gx_frames] {
+                         headless_start_tp, &headless_last_tp, max_frames, auto_advance, &dump_gx_frames, force_course_id] {
         ++frames;
         const auto now_tp = std::chrono::steady_clock::now();
         const float frame_ms = std::chrono::duration<float, std::milli>(now_tp - headless_last_tp).count();
@@ -273,26 +296,11 @@ int run_headless_boot(const char* rom_path_override,
             s.gx_efb_copies = gx_frame.efb_copy_count;
             perf.record_frame(s);
         }
+        if (force_course_id > 0) {
+            fzgx_force_course_override(force_course_id);
+        }
         if (auto_advance) {
-            PadState p{};
-            p.connected = true;
-            // Scripted input sequence:
-            //  - Tap A, Left, A, START in rotation every 30 frames to pass Progressive,
-            //    Memory Card New File, Name Entry ("A" + START -> Left -> A -> Save GCI),
-            //    Title Screen (START), Main Menu (Grand Prix -> Ruby Cup -> Machine -> Mute City).
-            if (frames >= 320) {
-                const int step = (frames - 320) / 30;
-                const int phase = (frames - 320) % 30;
-                if (phase < 3) {
-                    switch (step % 4) {
-                    case 0: p.buttons = static_cast<uint16_t>(kGcBtnA); break;
-                    case 1: p.buttons = static_cast<uint16_t>(kGcBtnStart); break;
-                    case 2: p.buttons = static_cast<uint16_t>(kGcBtnLeft); break;
-                    case 3: p.buttons = static_cast<uint16_t>(kGcBtnA); break;
-                    }
-                }
-            }
-            input.set_synthetic_pad(0, p);
+            input.set_synthetic_pad(0, make_auto_advance_pad(frames));
         }
         const int16_t cur_mode = ::mode_current;
         const int16_t cur_sub = ::mode_current_submode;
@@ -530,6 +538,7 @@ public:
           renderer_(renderer), overlay_(overlay), perf_(perf) {}
 
     void set_game_running(bool running) { game_running_ = running; }
+    void set_synthetic_pad(int port, const fzgx::PadState& pad) { input_.set_synthetic_pad(port, pad); }
 
     // Returns false once the user asked to quit. `pace` applies the configured FPS cap; a
     // running game is paced by VIWaitForRetrace instead.
@@ -740,16 +749,31 @@ void run_game_boot(HostLoop& host,
                    const fzgx::AppConfig& config,
                    fzgx::VulkanRenderer& renderer,
                    fzgx::OverlayUI& overlay,
-                   const std::function<void()>& shutdown_app) {
+                   const std::function<void()>& shutdown_app,
+                   bool auto_advance,
+                   int force_course_id,
+                   int max_frames) {
     host.set_game_running(true);
     overlay.set_game_running(true);
     overlay.set_boot_status({});
     renderer.gx_backend().set_external_live_active(true);
-    fzgx::set_vi_retrace_hook([&host, &config, &shutdown_app] {
+    fzgx::set_vi_retrace_hook([&host, &config, &shutdown_app, auto_advance, force_course_id, max_frames,
+                               gui_frames = 0]() mutable {
+        ++gui_frames;
+        if (force_course_id > 0) {
+            fzgx_force_course_override(force_course_id);
+        }
+        if (max_frames > 0 && gui_frames > max_frames) {
+            shutdown_app();
+            std::exit(0);
+        }
         fzgx::global_gx_state().set_interpolation_alpha(1.0f);
         if (!host.run_frame(false, false)) {
             shutdown_app();
             std::exit(0);
+        }
+        if (auto_advance) {
+            host.set_synthetic_pad(0, make_auto_advance_pad(gui_frames));
         }
         const FzgxCheatFlags cheat_flags{
             config.cheats.unlock_all_vehicles,
@@ -803,6 +827,9 @@ void run_game_boot(HostLoop& host,
 int main(int argc, char* argv[]) {
     bool boot_on_start = false;
     bool allow_auto_boot = true;
+    bool cli_auto_advance = false;
+    int cli_force_course = 0;
+    int cli_max_frames = 0;
     bool cli_perf_log = false;
     std::string cli_perf_log_path;
     float cli_perf_spike_ms = 0.0f;
@@ -814,6 +841,7 @@ int main(int argc, char* argv[]) {
                 << "  --headless-smoke                             Run headless subsystem smoke check\n"
                 << "  --headless-boot [rom] [frames] [flags...]    Boot game headlessly\n"
                 << "      --auto-advance                           Inject menu/race auto-advance inputs\n"
+                << "      --force-course <id>                      Force race course ID (e.g. 26=Sand Ocean)\n"
                 << "      --dump-gx-frame <N>                      Dump GX commands on frame N\n"
                 << "      --card-dir <dir>                         Override memory card directory\n"
                 << "      --perf-log [csv_path]                    Log per-frame performance metrics to CSV\n"
@@ -821,6 +849,9 @@ int main(int argc, char* argv[]) {
                 << "  --inspect-asset <rom> <fst_path>             Inspect a disc FST asset\n"
                 << "  --boot                                       Auto-boot immediately on GUI start\n"
                 << "  --no-auto-boot                               Disable auto-boot on GUI start\n"
+                << "  --auto-advance                               Inject menu/race auto-advance inputs on GUI start\n"
+                << "  --force-course <id>                          Force race course ID on GUI start\n"
+                << "  --max-frames <N>                             Exit cleanly after N game frames on GUI start\n"
                 << "  --perf-log [csv_path]                        Start performance CSV logging on GUI start\n"
                 << "  --perf-spike-ms <ms>                         Override frametime spike threshold (ms)\n";
             return 0;
@@ -831,7 +862,8 @@ int main(int argc, char* argv[]) {
         if (std::strcmp(argv[i], "--headless-boot") == 0) {
             const char* rom = nullptr;
             int max_frames = 180;
-            bool auto_advance = false;
+            bool auto_advance = cli_auto_advance;
+            int hb_force_course = cli_force_course;
             std::vector<int> dump_gx_frames;
             const char* card_dir = nullptr;
             bool hb_perf_log = cli_perf_log;
@@ -847,6 +879,9 @@ int main(int argc, char* argv[]) {
                 if (std::strcmp(argv[i + 1], "--auto-advance") == 0) {
                     auto_advance = true;
                     ++i;
+                } else if (std::strcmp(argv[i + 1], "--force-course") == 0 && i + 2 < argc) {
+                    hb_force_course = std::atoi(argv[i + 2]);
+                    i += 2;
                 } else if (std::strcmp(argv[i + 1], "--dump-gx-frame") == 0 && i + 2 < argc) {
                     dump_gx_frames.push_back(std::atoi(argv[i + 2]));
                     i += 2;
@@ -867,7 +902,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             return run_headless_boot(rom, max_frames, auto_advance, dump_gx_frames, card_dir,
-                                     hb_perf_log, hb_perf_path, hb_perf_spike_ms);
+                                     hb_perf_log, hb_perf_path, hb_perf_spike_ms, hb_force_course);
         }
         if (std::strcmp(argv[i], "--inspect-asset") == 0 && i + 2 < argc) {
             return run_inspect_asset(argv[i + 1], argv[i + 2]);
@@ -877,6 +912,15 @@ int main(int argc, char* argv[]) {
         }
         if (std::strcmp(argv[i], "--no-auto-boot") == 0) {
             allow_auto_boot = false;
+        }
+        if (std::strcmp(argv[i], "--auto-advance") == 0) {
+            cli_auto_advance = true;
+        }
+        if (std::strcmp(argv[i], "--force-course") == 0 && i + 1 < argc) {
+            cli_force_course = std::atoi(argv[++i]);
+        }
+        if (std::strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
+            cli_max_frames = std::atoi(argv[++i]);
         }
         if (std::strcmp(argv[i], "--perf-log") == 0) {
             cli_perf_log = true;
@@ -1029,7 +1073,8 @@ int main(int argc, char* argv[]) {
 
     while (host.run_frame(true)) {
         if ((overlay.consume_boot_request() || std::exchange(boot_on_start, false)) && disc.is_mounted()) {
-            run_game_boot(host, config, renderer, overlay, shutdown_app);
+            run_game_boot(host, config, renderer, overlay, shutdown_app,
+                          cli_auto_advance, cli_force_course, cli_max_frames);
         }
     }
 

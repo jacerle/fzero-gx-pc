@@ -2,8 +2,8 @@
 
 ## Verification & Tooling
 
-- Build, test, and smoke-check (also enforces `-Werror` on port code and a clean decomp tree): `./tools/check.sh`.
-- Headless game boot & GX frame dump (reproduces menu/race crashes and inspects live `GxCommandItem`s): `XDG_DATA_HOME=~/.var/app/io.github.fzerogx.FZeroGXPC/data ./build/linux-debug/fzero-gx-pc --headless-boot "" <frames> --auto-advance [--dump-gx-frame <N>]` (extracted retail FST assets live under `.../data/fzero-gx-pc/assets/base/` with lowercase filenames).
+- Build, test, and smoke-check (also enforces `-Werror` on port code and a clean decomp tree; set `FZGX_PRESET=linux-release` for Release builds): `./tools/check.sh`.
+- Headless game boot & GX frame dump (reproduces menu/race crashes and inspects live `GxCommandItem`s; `--auto-advance`, `--force-course <id>`, `--max-frames <N>`, and `--perf-log` also work with windowed `--boot`): `XDG_DATA_HOME=~/.var/app/io.github.fzerogx.FZeroGXPC/data ./build/linux-debug/fzero-gx-pc --headless-boot "" <frames> --auto-advance [--force-course <id>] [--dump-gx-frame <N>]` (extracted retail FST assets live under `.../data/fzero-gx-pc/assets/base/` with lowercase filenames).
 - Live Vulkan validation (catches descriptor/lifetime/barrier hazards and RADV GPUVM faults against `VK_LAYER_KHRONOS_validation`): `./tools/vk_validate.sh [seconds]` (windowed, fails non-zero on any `VUID-` or `radv` error).
 - Flatpak crash symbolization: `coredumpctl info <pid>` offsets map against `build/flatpak-build/files/lib/debug/bin/fzero-gx-pc.debug` via `eu-addr2line -e <debug> -f -C -i <offsets>` (use `eu-addr2line` for DWARF5 `.debug_rnglists` line numbers; verify the core's Build ID matches via `eu-unstrip -n --core=...` vs `readelf -n`).
 - Flatpak bundle build (Freedesktop 26.08): `./tools/build_flatpak.sh` (logs to `build/flatpak-build.log`, auto-reinstalls an existing `--user` install unless `--no-install` is passed; pass `--user` or `--system` explicitly when invoking `flatpak run`).

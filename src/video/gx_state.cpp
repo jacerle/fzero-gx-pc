@@ -2251,16 +2251,10 @@ void GxStateProcessor::publish_efb_readback_rgba_d32f(uint32_t buf_w,
     efb_readback_.efb_height = std::max(1u, efb_h);
     efb_readback_.rgba8.resize(pixel_count * 4u);
     std::memcpy(efb_readback_.rgba8.data(), rgba8, pixel_count * 4u);
-    efb_readback_.depth24.resize(pixel_count);
-    for (size_t i = 0; i < pixel_count; ++i) {
-        float d = depth_f32[i];
-        if (!std::isfinite(d)) {
-            d = 1.0f;
-        }
-        d = std::clamp(d, 0.0f, 1.0f);
-        const auto z24 = static_cast<uint32_t>(std::lround(d * 16777215.0f));
-        efb_readback_.depth24[i] = std::min(z24, 0x00FFFFFFu);
-    }
+    efb_readback_.depth_f32.resize(pixel_count);
+    std::memcpy(efb_readback_.depth_f32.data(), depth_f32, pixel_count * sizeof(float));
+    efb_readback_.depth_u32.clear();
+    efb_readback_.depth_is_f32 = true;
 }
 
 void GxStateProcessor::publish_efb_readback_rgba_d24(uint32_t buf_w,
@@ -2280,10 +2274,10 @@ void GxStateProcessor::publish_efb_readback_rgba_d24(uint32_t buf_w,
     efb_readback_.efb_height = std::max(1u, efb_h);
     efb_readback_.rgba8.resize(pixel_count * 4u);
     std::memcpy(efb_readback_.rgba8.data(), rgba8, pixel_count * 4u);
-    efb_readback_.depth24.resize(pixel_count);
-    for (size_t i = 0; i < pixel_count; ++i) {
-        efb_readback_.depth24[i] = depth_d24[i] & 0x00FFFFFFu;
-    }
+    efb_readback_.depth_u32.resize(pixel_count);
+    std::memcpy(efb_readback_.depth_u32.data(), depth_d24, pixel_count * sizeof(uint32_t));
+    efb_readback_.depth_f32.clear();
+    efb_readback_.depth_is_f32 = false;
 }
 
 bool GxStateProcessor::peek_efb_argb(uint16_t x, uint16_t y, uint8_t alpha_read_mode, uint32_t& out_argb) {
@@ -2316,13 +2310,29 @@ bool GxStateProcessor::peek_efb_z(uint16_t x, uint16_t y, uint32_t& out_z24) {
     constexpr uint32_t kReadbackKeepaliveFrames = 30u;
     efb_readback_keepalive_.store(kReadbackKeepaliveFrames, std::memory_order_relaxed);
     std::lock_guard lock(efb_readback_mu_);
-    if (efb_readback_.width == 0u || efb_readback_.height == 0u || efb_readback_.depth24.empty()) {
+    if (efb_readback_.width == 0u || efb_readback_.height == 0u) {
         return false;
     }
     const uint32_t px = map_efb_readback_coord(x, efb_readback_.efb_width, efb_readback_.width);
     const uint32_t py = map_efb_readback_coord(y, efb_readback_.efb_height, efb_readback_.height);
     const size_t idx = static_cast<size_t>(py) * efb_readback_.width + px;
-    out_z24 = efb_readback_.depth24[idx] & 0x00FFFFFFu;
+    if (efb_readback_.depth_is_f32) {
+        if (idx >= efb_readback_.depth_f32.size()) {
+            return false;
+        }
+        float d = efb_readback_.depth_f32[idx];
+        if (!std::isfinite(d)) {
+            d = 1.0f;
+        }
+        d = std::clamp(d, 0.0f, 1.0f);
+        const auto z24 = static_cast<uint32_t>(std::lround(d * 16777215.0f));
+        out_z24 = std::min(z24, 0x00FFFFFFu);
+        return true;
+    }
+    if (idx >= efb_readback_.depth_u32.size()) {
+        return false;
+    }
+    out_z24 = efb_readback_.depth_u32[idx] & 0x00FFFFFFu;
     return true;
 }
 
@@ -2342,7 +2352,9 @@ void GxStateProcessor::clear_efb_readback() {
     efb_readback_.width = 0u;
     efb_readback_.height = 0u;
     efb_readback_.rgba8.clear();
-    efb_readback_.depth24.clear();
+    efb_readback_.depth_f32.clear();
+    efb_readback_.depth_u32.clear();
+    efb_readback_.depth_is_f32 = false;
 }
 
 } // namespace fzgx

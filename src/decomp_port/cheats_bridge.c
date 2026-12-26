@@ -3,7 +3,9 @@
 #include "game/game_progress.h"
 #include "game/main_rel/car_types.h"
 #include "game/mode.h"
+#include "game/race_state.h"
 #include "rel/main_rel/car_api.h"
+#include "rel/main_rel/globals.h"
 
 #include <string.h>
 
@@ -151,5 +153,12 @@ void fzgx_cheats_apply(const FzgxCheatFlags *flags) {
         if (p1 != NULL && p1->energy > 0.0f && p1->energy < 100.0f) {
             p1->energy = 100.0f;
         }
+    }
+}
+
+void fzgx_force_course_override(int course_id) {
+    if (course_id > 0 && course_id < 64) {
+        game_race_state.cup = 0xff;
+        game_race_state.course_id = (u8)course_id;
     }
 }

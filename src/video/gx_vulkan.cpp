@@ -1689,21 +1689,40 @@ bool GxVulkanBackend::ensure_efb_readback_slot(uint32_t fi, uint32_t width, uint
     }
     auto& slot = efb_readback_slots_[fi];
     const VkDeviceSize needed_bytes = static_cast<VkDeviceSize>(width) * static_cast<VkDeviceSize>(height) * 4u;
+    auto create_readback_buffer = [&](GpuBuffer& buf, bool& out_needs_invalidate) -> bool {
+        // Prefer HOST_CACHED system RAM for GPU->CPU readback: on ReBAR GPUs (e.g. RADV),
+        // HOST_VISIBLE | HOST_COHERENT without HOST_CACHED lands in Write-Combined VRAM where
+        // CPU reads are ~50-100x slower (~27 ms/frame for EFB color+depth).
+        constexpr VkMemoryPropertyFlags kCachedCoherent =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        constexpr VkMemoryPropertyFlags kCachedOnly =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        constexpr VkMemoryPropertyFlags kCoherentFallback =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (create_buffer(needed_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, kCachedCoherent, buf, nullptr, true)) {
+            out_needs_invalidate = false;
+            return true;
+        }
+        if (create_buffer(needed_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, kCachedOnly, buf, nullptr, true)) {
+            out_needs_invalidate = true;
+            return true;
+        }
+        if (create_buffer(needed_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, kCoherentFallback, buf, nullptr, true)) {
+            out_needs_invalidate = false;
+            return true;
+        }
+        return false;
+    };
     if (slot.color_buf.buffer == VK_NULL_HANDLE || slot.color_buf.size < needed_bytes) {
         destroy_buffer(slot.color_buf);
-        if (!create_buffer(needed_bytes,
-                           VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                           slot.color_buf, nullptr, true)) {
+        if (!create_readback_buffer(slot.color_buf, slot.color_needs_invalidate)) {
             return false;
         }
     }
     if (slot.depth_buf.buffer == VK_NULL_HANDLE || slot.depth_buf.size < needed_bytes) {
         destroy_buffer(slot.depth_buf);
-        if (!create_buffer(needed_bytes,
-                           VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                           slot.depth_buf, nullptr, true)) {
+        if (!create_readback_buffer(slot.depth_buf, slot.depth_needs_invalidate)) {
             return false;
         }
     }
@@ -1773,6 +1792,19 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         auto& rb = efb_readback_slots_[fi];
         if (rb.pending) {
             if (rb.color_buf.mapped && rb.depth_buf.mapped && rb.width > 0u && rb.height > 0u) {
+                std::array<VkMappedMemoryRange, 2> inv_ranges{};
+                uint32_t inv_count = 0;
+                if (rb.color_needs_invalidate && rb.color_buf.memory != VK_NULL_HANDLE) {
+                    inv_ranges[inv_count++] = VkMappedMemoryRange{
+                        VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, rb.color_buf.memory, 0, VK_WHOLE_SIZE};
+                }
+                if (rb.depth_needs_invalidate && rb.depth_buf.memory != VK_NULL_HANDLE) {
+                    inv_ranges[inv_count++] = VkMappedMemoryRange{
+                        VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, rb.depth_buf.memory, 0, VK_WHOLE_SIZE};
+                }
+                if (inv_count > 0u) {
+                    vkInvalidateMappedMemoryRanges(device_, inv_count, inv_ranges.data());
+                }
                 if (depth_format_ == VK_FORMAT_D32_SFLOAT) {
                     global_gx_state().publish_efb_readback_rgba_d32f(
                         rb.width, rb.height, rb.efb_w, rb.efb_h,
@@ -2353,6 +2385,17 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             dregion.imageExtent = {rw, rh, 1};
             vkCmdCopyImageToBuffer(cmd, depth_src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    rb.depth_buf.buffer, 1, &dregion);
+
+            // Make transfer writes visible to host reads when the frame fence signals.
+            VkMemoryBarrier2 host_mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            host_mb.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            host_mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            host_mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            host_mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            VkDependencyInfo host_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            host_dep.memoryBarrierCount = 1;
+            host_dep.pMemoryBarriers = &host_mb;
+            vkCmdPipelineBarrier2(cmd, &host_dep);
 
             // Restore offscreen_image layout to COLOR_ATTACHMENT_OPTIMAL so record_frame_to_offscreen's
             // final barrier to SHADER_READ_ONLY_OPTIMAL sees the expected oldLayout.

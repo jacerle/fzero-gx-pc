@@ -23,6 +23,9 @@ void fzgx_cheats_apply(const FzgxCheatFlags *flags);
 /* Clears internal restore snapshots (e.g. for unit tests or hard reset). */
 void fzgx_cheats_reset_snapshots(void);
 
+/* Forces Grand Prix/Race course_id when > 0 (for automated course repro/profiling). */
+void fzgx_force_course_override(int course_id);
+
 #ifdef __cplusplus
 }
 #endif

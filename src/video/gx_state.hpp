@@ -611,7 +611,9 @@ private:
         uint32_t efb_width{640};
         uint32_t efb_height{480};
         std::vector<uint8_t> rgba8;
-        std::vector<uint32_t> depth24;
+        std::vector<float> depth_f32;
+        std::vector<uint32_t> depth_u32;
+        bool depth_is_f32{false};
     };
     mutable std::mutex efb_readback_mu_;
     EfbReadbackSnapshot efb_readback_{};

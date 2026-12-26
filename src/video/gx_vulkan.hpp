@@ -316,6 +316,8 @@ private:
         uint32_t height{0};
         uint32_t efb_w{640};
         uint32_t efb_h{480};
+        bool color_needs_invalidate{false};
+        bool depth_needs_invalidate{false};
         bool pending{false};
     };
     std::array<EfbReadbackSlot, kFramesInFlight> efb_readback_slots_{};

@@ -3,7 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DECOMP_DIR="${FZGX_DECOMP_DIR:-/home/erlend/Projects/fzero-gx-decomp}"
-BUILD_DIR="$ROOT/build/linux-debug"
+PRESET="${FZGX_PRESET:-linux-debug}"
+BUILD_DIR="$ROOT/build/$PRESET"
 
 cd "$ROOT"
 
@@ -40,13 +41,17 @@ if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
             "-DCMAKE_CXX_COMPILER=/home/linuxbrew/.linuxbrew/bin/g++-16"
         )
     fi
-    cmake --preset linux-debug "${EXTRA_ARGS[@]}"
+    cmake --preset "$PRESET" "${EXTRA_ARGS[@]}"
 else
     cmake -DFZGX_WARNINGS_AS_ERRORS=ON "$BUILD_DIR" >/dev/null
 fi
 
-cmake --build --preset linux-debug
-ctest --preset linux-debug --output-on-failure
+cmake --build --preset "$PRESET"
+if [[ "$PRESET" == "linux-debug" ]]; then
+    ctest --preset "$PRESET" --output-on-failure
+else
+    ctest --test-dir "$BUILD_DIR" --output-on-failure
+fi
 "$BUILD_DIR/fzero-gx-pc" --headless-smoke
 
 # When local extracted retail assets exist, run a fast 60-frame headless boot to catch

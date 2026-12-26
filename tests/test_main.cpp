@@ -2770,6 +2770,13 @@ void test_gx_efb_cpu_readback() {
     assert(gx.peek_efb_argb(2, 1, 2, argb) && argb == 0x78123456u);
     assert(gx.peek_efb_z(2, 1, z24) && z24 == 0x123456u);
 
+    // 3b. Switch back from D24 to D32F (lazy conversion must drop stale D24 buffer cleanly).
+    gx.publish_efb_readback_rgba_d32f(4, 2, 4, 2, rgba.data(), depth_f32.data());
+    assert(gx.peek_efb_z(1, 0, z24) && std::abs(static_cast<int32_t>(z24) - 0x800000) <= 1);
+    gx.clear_efb_readback();
+    assert(!gx.peek_efb_z(0, 0, z24));
+    assert(!gx.peek_efb_argb(0, 0, 2, argb));
+
     // 4. End-to-end GXPeekZ / GXPeekARGB SDK host calls through global_gx_state().
     auto& g = fzgx::global_gx_state();
     g.reset_state();
