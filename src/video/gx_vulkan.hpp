@@ -79,6 +79,7 @@ public:
                     VkFormat depth_format,
                     bool supports_wireframe,
                     bool supports_logic_op = false,
+                    bool supports_anisotropy = false,
                     std::string* error_out = nullptr);
     void shutdown();
 
@@ -190,9 +191,12 @@ private:
                              uint32_t height,
                              const uint8_t* rgba,
                              GpuTexture& out_tex);
+    bool upload_rgba_texture_mips(const std::vector<GxDecodedMip>& mips,
+                                  GpuTexture& out_tex);
     bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi);
     void destroy_texture(GpuTexture& tex);
 
+    VkSampler get_or_create_sampler(const GxTexSamplerState& state);
     VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool mag_nearest, bool min_nearest);
     VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest) {
         return get_or_create_sampler(wrap_s, wrap_t, nearest, nearest);
@@ -243,6 +247,8 @@ private:
     VkFormat depth_format_{VK_FORMAT_D32_SFLOAT};
     bool supports_wireframe_{false};
     bool supports_logic_op_{false};
+    bool supports_anisotropy_{false};
+    float max_anisotropy_{1.0f};
     VkDeviceSize min_ubo_align_{256};
 
     VkShaderModule vert_shader_{VK_NULL_HANDLE};
@@ -266,7 +272,7 @@ private:
 
     VkPipelineLayout pipeline_layout_{VK_NULL_HANDLE};
     std::unordered_map<uint32_t, VkPipeline> pipeline_cache_;
-    std::unordered_map<uint32_t, VkSampler> sampler_cache_;
+    std::unordered_map<uint64_t, VkSampler> sampler_cache_;
 
     GpuTexture white_fallback_;
     GpuTexture checker_fallback_;
@@ -276,13 +282,15 @@ private:
     struct CachedLiveTexture {
         GpuTexture gpu{};
         uint64_t generation{0};
+        uint64_t tlut_generation{0};
+        uint32_t mip_levels{1};
     };
     struct CachedLiveMaterial {
         VkDescriptorSet set{VK_NULL_HANDLE};
         std::array<uint64_t, 8> tex_gens{};
-        std::array<uint32_t, 8> sampler_keys{};
+        std::array<uint64_t, 8> sampler_keys{};
     };
-    std::unordered_map<int32_t, CachedLiveTexture> live_textures_;
+    std::unordered_map<uint64_t, CachedLiveTexture> live_textures_;
     std::unordered_map<uint64_t, CachedLiveMaterial> live_mat_cache_;
     std::array<std::vector<GpuTexture>, kFramesInFlight> retired_live_textures_{};
     std::array<std::vector<VkDescriptorSet>, kFramesInFlight> retired_live_desc_sets_{};

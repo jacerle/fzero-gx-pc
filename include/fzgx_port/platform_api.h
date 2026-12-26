@@ -86,6 +86,9 @@ void fzgx_gx_submit_display_list(const void* data, uint32_t size);
 void fzgx_gx_bind_texture(uint32_t tex_map, int32_t tex_id);
 void fzgx_gx_register_texture(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt);
 void fzgx_gx_register_texture_fast(int32_t tex_id, const void* data, uint32_t width, uint32_t height, uint32_t gx_fmt);
+void fzgx_gx_register_texture_mips(int32_t tex_id, const void* data, uint32_t width, uint32_t height,
+                                   uint32_t gx_fmt, uint32_t mip_levels, bool force_invalidate);
+void fzgx_gx_register_tlut_data(int32_t tlut_handle, const void* data, uint32_t num_entries);
 void fzgx_gx_invalidate_texture(int32_t tex_id);
 void fzgx_gx_set_projection(const float row_major_4x4[16], bool is_ortho);
 void fzgx_gx_load_pos_mtx(uint32_t slot, const float row_major_3x4[12]);

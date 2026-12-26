@@ -132,6 +132,7 @@ private:
     VkFormat offscreen_depth_format_{VK_FORMAT_D32_SFLOAT};
     bool supports_wireframe_{false};
     bool supports_logic_op_{false};
+    bool supports_anisotropy_{false};
     uint32_t offscreen_width_{1280};
     uint32_t offscreen_height_{960};
 

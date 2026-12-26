@@ -2425,6 +2425,203 @@ void test_gx_indirect_nrm_mtx_and_logic_op() {
     gx.reset_state();
 }
 
+void test_gx_paletted_textures_and_tlut() {
+    using namespace fzgx;
+    // 1. C4 (8x8 tile, 4bpp) with IA8 TLUT (big-endian: high byte = A, low byte = I)
+    {
+        std::vector<uint8_t> tlut = {
+            0xFF, 0x10, // idx 0: A=255, I=16
+            0x80, 0xF0, // idx 1: A=128, I=240
+        };
+        std::vector<uint8_t> src(32, 0x01u); // pixel (0,0) = idx 0, pixel (1,0) = idx 1
+        std::vector<uint8_t> rgba;
+        std::string err;
+        assert(decode_gx_texture_paletted(src, 8, 8, GxTexFmt::C4, tlut, GxTlutFmt::IA8, rgba, &err));
+        assert(rgba.size() == 8u * 8u * 4u);
+        assert(rgba[0] == 0x10u && rgba[1] == 0x10u && rgba[2] == 0x10u && rgba[3] == 0xFFu);
+        assert(rgba[4] == 0xF0u && rgba[5] == 0xF0u && rgba[6] == 0xF0u && rgba[7] == 0x80u);
+    }
+
+    // 2. C8 (8x4 tile, 8bpp) with RGB565 TLUT
+    {
+        std::vector<uint8_t> tlut = {
+            0xF8, 0x00, // idx 0: pure red (R=31, G=0, B=0)
+            0x07, 0xE0, // idx 1: pure green (R=0, G=63, B=0)
+            0x00, 0x1F, // idx 2: pure blue (R=0, G=0, B=31)
+        };
+        std::vector<uint8_t> src(32, 0u);
+        src[0] = 0u;
+        src[1] = 1u;
+        src[2] = 2u;
+        std::vector<uint8_t> rgba;
+        assert(decode_gx_texture_paletted(src, 8, 4, GxTexFmt::C8, tlut, GxTlutFmt::RGB565, rgba));
+        assert(rgba[0] == 255u && rgba[1] == 0u && rgba[2] == 0u && rgba[3] == 255u);
+        assert(rgba[4] == 0u && rgba[5] == 255u && rgba[6] == 0u && rgba[7] == 255u);
+        assert(rgba[8] == 0u && rgba[9] == 0u && rgba[10] == 255u && rgba[11] == 255u);
+    }
+
+    // 3. C14X2 (4x4 tile, 14-bit big-endian index) with RGB5A3 TLUT
+    {
+        std::vector<uint8_t> tlut(302u * 2u, 0u);
+        tlut[300u * 2u + 0u] = 0xFFu;
+        tlut[300u * 2u + 1u] = 0xFFu;
+        tlut[301u * 2u + 0u] = 0x40u;
+        tlut[301u * 2u + 1u] = 0x0Fu;
+        std::vector<uint8_t> src(32, 0u);
+        src[0] = static_cast<uint8_t>((300u >> 8) | 0xC0u); // top 2 bits masked off by 0x3FFF
+        src[1] = static_cast<uint8_t>(300u & 0xFFu);
+        src[2] = static_cast<uint8_t>(301u >> 8);
+        src[3] = static_cast<uint8_t>(301u & 0xFFu);
+        std::vector<uint8_t> rgba;
+        assert(decode_gx_texture_paletted(src, 4, 4, GxTexFmt::C14X2, tlut, GxTlutFmt::RGB5A3, rgba));
+        assert(rgba[0] == 255u && rgba[1] == 255u && rgba[2] == 255u && rgba[3] == 255u);
+        assert(rgba[4] == 0u && rgba[5] == 0u && rgba[6] == 255u && rgba[7] > 120u && rgba[7] < 160u);
+    }
+
+    // 4. BP 0x64 (TMEMTLUTSRC), 0x65 (TMEMTLUTDST), and 0x98/0xBB (SETTLUT_TEX0/7) in GxStateProcessor
+    {
+        GxStateProcessor gx;
+        gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+        std::array<uint8_t, 32> raw_lut{};
+        raw_lut[0] = 0xF8u;
+        raw_lut[1] = 0x00u;
+        gx.register_tlut_data(42, raw_lut.data(), 16);
+
+        auto push_bp = [&](uint32_t word) {
+            gx.write_fifo_u8(0x61u);
+            gx.write_fifo_be32(word);
+        };
+        push_bp((0x64u << 24) | 42u);
+        push_bp((0x65u << 24) | 0x200u | (1u << 10));
+        push_bp((0x98u << 24) | 0x200u | (1u << 10));
+        push_bp((0xBBu << 24) | 0x200u | (2u << 10));
+        gx.flush_fifo_commands();
+
+        GxStateProcessor::LiveTlutDesc tlut_desc{};
+        assert(gx.lookup_tlut(0x200u, tlut_desc));
+        assert(tlut_desc.num_entries == 16u);
+        assert(tlut_desc.bytes.size() == 32u);
+        assert(tlut_desc.bytes[0] == 0xF8u && tlut_desc.bytes[1] == 0x00u);
+
+        const auto st = gx.decoded_state();
+        assert(st.tex_tluts[0].valid && st.tex_tluts[0].tmem_offset == 0x200u && st.tex_tluts[0].format == 1u);
+        assert(st.tex_tluts[7].valid && st.tex_tluts[7].tmem_offset == 0x200u && st.tex_tluts[7].format == 2u);
+        gx.end_frame();
+    }
+}
+
+void test_gx_mipmap_chain_decoding() {
+    using namespace fzgx;
+    // 1. Verify total byte calculation for 16x16 I8 across 3 mip levels (16x16=256, 8x8=64, 4x4=32)
+    const size_t mip0_sz = gx_texture_mip0_bytes(16, 16, GxTexFmt::I8);
+    const size_t mip1_sz = gx_texture_mip0_bytes(8, 8, GxTexFmt::I8);
+    const size_t mip2_sz = gx_texture_mip0_bytes(4, 4, GxTexFmt::I8);
+    assert(mip0_sz == 256u && mip1_sz == 64u && mip2_sz == 32u);
+    assert(gx_texture_total_bytes(16, 16, GxTexFmt::I8, 3) == mip0_sz + mip1_sz + mip2_sz);
+
+    std::vector<uint8_t> buf(mip0_sz + mip1_sz + mip2_sz, 0u);
+    std::fill(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(mip0_sz), 0xFFu);
+    std::fill(buf.begin() + static_cast<ptrdiff_t>(mip0_sz),
+              buf.begin() + static_cast<ptrdiff_t>(mip0_sz + mip1_sz), 0x80u);
+    std::fill(buf.begin() + static_cast<ptrdiff_t>(mip0_sz + mip1_sz), buf.end(), 0x20u);
+
+    std::vector<GxDecodedMip> mips;
+    assert(decode_gx_texture_mips(buf, 16, 16, GxTexFmt::I8, 3, mips));
+    assert(mips.size() == 3u);
+    assert(mips[0].width == 16u && mips[0].height == 16u && mips[0].rgba8[0] == 0xFFu);
+    assert(mips[1].width == 8u && mips[1].height == 8u && mips[1].rgba8[0] == 0x80u);
+    assert(mips[2].width == 4u && mips[2].height == 4u && mips[2].rgba8[0] == 0x20u);
+
+    // 2. Paletted C8 mipmap chain (8x4 -> 4x2) with RGB565 TLUT
+    std::vector<uint8_t> tlut = {
+        0xF8, 0x00, // idx 0: red
+        0x00, 0x1F, // idx 1: blue
+    };
+    const size_t c8_m0 = gx_texture_mip0_bytes(8, 4, GxTexFmt::C8);
+    const size_t c8_m1 = gx_texture_mip0_bytes(4, 2, GxTexFmt::C8);
+    std::vector<uint8_t> c8_buf(c8_m0 + c8_m1, 0u);
+    std::fill(c8_buf.begin() + static_cast<ptrdiff_t>(c8_m0), c8_buf.end(), 1u);
+    std::vector<GxDecodedMip> c8_mips;
+    assert(decode_gx_texture_mips(c8_buf, 8, 4, GxTexFmt::C8, 2, c8_mips, tlut, GxTlutFmt::RGB565));
+    assert(c8_mips.size() == 2u);
+    assert(c8_mips[0].rgba8[0] == 255u && c8_mips[0].rgba8[2] == 0u); // mip 0 red
+    assert(c8_mips[1].rgba8[0] == 0u && c8_mips[1].rgba8[2] == 255u); // mip 1 blue
+
+    // 3. GxStateProcessor texture registration bumps generation when mip_levels changes
+    GxStateProcessor gx;
+    gx.register_texture(7, buf.data(), 16, 16, static_cast<uint32_t>(GxTexFmt::I8), false, 1);
+    GxStateProcessor::LiveTextureDesc d1{};
+    assert(gx.lookup_texture(7, d1) && d1.mip_levels == 1u);
+    gx.register_texture(7, buf.data(), 16, 16, static_cast<uint32_t>(GxTexFmt::I8), false, 3);
+    GxStateProcessor::LiveTextureDesc d2{};
+    assert(gx.lookup_texture(7, d2) && d2.mip_levels == 3u && d2.generation > d1.generation);
+}
+
+void test_gx_fog_range_adj_and_bp_fog() {
+    using namespace fzgx;
+    GxStateProcessor gx;
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+
+    auto push_bp = [&](uint32_t word) {
+        gx.write_fifo_u8(0x61u);
+        gx.write_fifo_be32(word);
+    };
+
+    // 1. Encode GXSetFogRangeAdj(TRUE, center=320, table) via BP 0xE8..0xED
+    const std::array<uint16_t, 10> tbl = {260, 268, 280, 296, 312, 328, 344, 360, 372, 384};
+    for (uint32_t i = 0; i < 10; i += 2) {
+        const uint32_t reg_id = 0xE9u + (i >> 1);
+        push_bp((reg_id << 24) | (static_cast<uint32_t>(tbl[i]) & 0xFFFu) |
+                ((static_cast<uint32_t>(tbl[i + 1]) & 0xFFFu) << 12));
+    }
+    push_bp((0xE8u << 24) | ((320u + 342u) & 0x3FFu) | (1u << 10));
+
+    // 2. Encode GXSetFog(GX_FOG_PERSP_LIN, start=10, end=110, near=1, far=1000) via BP 0xEE..0xF2
+    const float startz = 10.0f, endz = 110.0f, nearz = 1.0f, farz = 1000.0f;
+    const float A = (farz * nearz) / ((farz - nearz) * (endz - startz));
+    const float B = farz / (farz - nearz);
+    const float C = startz / (endz - startz);
+    float B_mant = B;
+    int B_expn = 0;
+    while (B_mant > 1.0f) { B_mant /= 2.0f; ++B_expn; }
+    while (B_mant > 0.0f && B_mant < 0.5f) { B_mant *= 2.0f; --B_expn; }
+    const float a = A / static_cast<float>(1 << (B_expn + 1));
+    const uint32_t b_m = static_cast<uint32_t>(8.388638e6f * B_mant);
+    const uint32_t b_s = static_cast<uint32_t>(B_expn + 1);
+    uint32_t a_hex = 0, c_hex = 0;
+    std::memcpy(&a_hex, &a, sizeof(a_hex));
+    std::memcpy(&c_hex, &C, sizeof(c_hex));
+
+    push_bp((0xEEu << 24) | ((a_hex >> 12) & 0xFFFFFu));
+    push_bp((0xEFu << 24) | (b_m & 0xFFFFFFu));
+    push_bp((0xF0u << 24) | (b_s & 0x1Fu));
+    push_bp((0xF1u << 24) | ((c_hex >> 12) & 0xFFFFFu) | (0u << 20) | (2u << 21)); // PerspLin
+    push_bp((0xF2u << 24) | (0x40u << 16) | (0x80u << 8) | 0xC0u);
+    gx.flush_fifo_commands();
+
+    const auto st = gx.decoded_state();
+    assert(st.tev.enable_fog);
+    assert(st.tev.fog_params_from_bp);
+    assert(st.tev.fog_range_enable);
+    assert(std::fabs(st.tev.fog_range_center - 320.0f) < 1e-4f);
+    assert(st.tev.fog_range_table == tbl);
+
+    // Evaluate perspective fog at view_z = 60.0 (midpoint of [10, 110] => expected fog_f = 0.5 at center)
+    const float view_z = 60.0f;
+    const float z_efb = (farz * (view_z - nearz)) / ((farz - nearz) * view_z);
+    const float f_center = evaluate_gx_fog_cpu(st.tev, view_z, z_efb, 320.0f);
+    assert(std::fabs(f_center - 0.5f) < 0.01f);
+
+    // At screen edge (x = 0 or x = 640 => x_diff = 320 => adj = 384/256 = 1.5), ze = 0.6 => 0.6*1.5 - 0.1 = 0.8
+    const float f_left = evaluate_gx_fog_cpu(st.tev, view_z, z_efb, 0.0f);
+    const float f_right = evaluate_gx_fog_cpu(st.tev, view_z, z_efb, 640.0f);
+    assert(std::fabs(f_left - 0.8f) < 0.015f);
+    assert(std::fabs(f_left - f_right) < 1e-5f);
+    assert(f_left > f_center);
+
+    gx.end_frame();
+}
+
 } // namespace
 
 int main() {
@@ -2459,6 +2656,9 @@ int main() {
     test_gx_xf_lighting();
     test_gx_tex_samplers_and_8_texmaps();
     test_gx_indirect_nrm_mtx_and_logic_op();
+    test_gx_paletted_textures_and_tlut();
+    test_gx_mipmap_chain_decoding();
+    test_gx_fog_range_adj_and_bp_fog();
     test_perf_logger(tmp);
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();

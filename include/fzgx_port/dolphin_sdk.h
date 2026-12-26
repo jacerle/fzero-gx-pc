@@ -141,9 +141,17 @@ extern GXRenderModeObj GXMpal480IntDf;
 extern GXRenderModeObj GXPal528IntDf;
 extern GXRenderModeObj GXEurgb60Hz480IntDf;
 
+typedef struct _GXTexObj GXTexObj;
+typedef struct _GXTlutObj GXTlutObj;
+
 void GXAdjustForOverscan(const GXRenderModeObj *rmin, GXRenderModeObj *rmout, u16 hor, u16 ver);
 void GXSetCopyFilter(u8 aa, const u8 sample_pattern[12][2], u8 vf, const u8 vfilter[7]);
 void GXCallDisplayList(void *list, u32 nbytes);
+void GXInitTexObjCI(GXTexObj *obj, void *image_ptr, u16 width, u16 height, u32 format,
+                    u32 wrap_s, u32 wrap_t, u8 mipmap, u32 tlut_name);
+void GXInitTexObjTlut(GXTexObj *obj, u32 tlut_name);
+void GXInitTlutObj(GXTlutObj *tlut_obj, void *lut, u32 fmt, u16 n_entries);
+void GXLoadTlut(GXTlutObj *tlut_obj, u32 tlut_name);
 
 /* ---------------------------------------------------------------- PAD */
 

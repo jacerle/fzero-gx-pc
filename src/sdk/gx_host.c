@@ -649,6 +649,26 @@ static u32 host_log2_u16(u16 v) {
     return lg;
 }
 
+static u32 host_tex_mip_levels(const HostGXTexObjInt *t) {
+    u32 w;
+    u32 h;
+    u32 max_possible;
+    u32 lmax_int;
+    u32 levels;
+    if ((t->flags & 1u) == 0u) {
+        return 1u;
+    }
+    w = (t->image0 & 0x3FFu) + 1u;
+    h = ((t->image0 >> 10) & 0x3FFu) + 1u;
+    max_possible = host_log2_u16((u16)(w > h ? w : h)) + 1u;
+    lmax_int = ((t->mode1 >> 8) & 0xFFu) >> 4;
+    levels = lmax_int + 1u;
+    if (levels > max_possible) {
+        levels = max_possible;
+    }
+    return levels > 0u ? levels : 1u;
+}
+
 void GXInitTexObj(GXTexObj *obj, void *image_ptr, u16 width, u16 height, GXTexFmt format,
                   GXTexWrapMode wrap_s, GXTexWrapMode wrap_t, GXBool mipmap) {
     HostGXTexObjInt *t = (HostGXTexObjInt *)obj;
@@ -685,7 +705,8 @@ void GXInitTexObj(GXTexObj *obj, void *image_ptr, u16 width, u16 height, GXTexFm
     handle_id = tex_handle_intern(image_ptr);
     SET_REG_FIELD(t->image3, 21, 0, handle_id);
     if (handle_id > 0u && s_tex_ptrs[handle_id] != NULL && width > 0u && height > 0u) {
-        fzgx_gx_register_texture((int32_t)handle_id, s_tex_ptrs[handle_id], width, height, (u32)format & 0xFu);
+        fzgx_gx_register_texture_mips((int32_t)handle_id, s_tex_ptrs[handle_id], width, height,
+                                      (u32)format & 0xFu, host_tex_mip_levels(t), true);
     }
 
     switch ((u32)format & 0xFu) {
@@ -769,6 +790,70 @@ void GXInitTexObjLOD(GXTexObj *obj, GXTexFilter min_filt, GXTexFilter mag_filt, 
     lmax = (u8)(16.0f * max_lod);
     SET_REG_FIELD(t->mode1, 8, 0, lmin);
     SET_REG_FIELD(t->mode1, 8, 8, lmax);
+    {
+        u32 handle_id = t->image3 & 0x1FFFFFu;
+        if (handle_id > 0u && handle_id <= s_tex_handle_count && !s_tex_is_efb[handle_id] &&
+            s_tex_ptrs[handle_id] != NULL) {
+            u32 w = (t->image0 & 0x3FFu) + 1u;
+            u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
+            u32 fmt = (t->image0 >> 20) & 0xFu;
+            fzgx_gx_register_texture_mips((int32_t)handle_id, s_tex_ptrs[handle_id], w, h, fmt,
+                                          host_tex_mip_levels(t), false);
+        }
+    }
+}
+
+void GXInitTexObjCI(GXTexObj *obj, void *image_ptr, u16 width, u16 height, u32 format,
+                    u32 wrap_s, u32 wrap_t, u8 mipmap, u32 tlut_name) {
+    HostGXTexObjInt *t = (HostGXTexObjInt *)obj;
+    GXInitTexObj(obj, image_ptr, width, height, (GXTexFmt)format,
+                 (GXTexWrapMode)wrap_s, (GXTexWrapMode)wrap_t, (GXBool)mipmap);
+    t->flags &= (u8)~2u;
+    t->tlutName = tlut_name;
+}
+
+void GXInitTexObjTlut(GXTexObj *obj, u32 tlut_name) {
+    HostGXTexObjInt *t = (HostGXTexObjInt *)obj;
+    if (t != NULL) {
+        t->tlutName = tlut_name;
+    }
+}
+
+void GXInitTlutObj(GXTlutObj *tlut_obj, void *lut, u32 fmt, u16 n_entries) {
+    HostGXTlutObjInt *t = (HostGXTlutObjInt *)tlut_obj;
+    u32 handle_id;
+    if (t == NULL) {
+        return;
+    }
+    memset(t, 0, sizeof(*t));
+    SET_REG_FIELD(t->tlut, 2, 10, fmt & 3u);
+    handle_id = tex_handle_intern(lut);
+    SET_REG_FIELD(t->loadTlut0, 21, 0, handle_id);
+    SET_REG_FIELD(t->loadTlut0, 8, 24, 0x64);
+    t->numEntries = n_entries;
+    if (handle_id > 0u && s_tex_ptrs[handle_id] != NULL && n_entries > 0u) {
+        fzgx_gx_register_tlut_data((int32_t)handle_id, s_tex_ptrs[handle_id], (u32)n_entries);
+    }
+}
+
+void GXLoadTlut(GXTlutObj *tlut_obj, u32 tlut_name) {
+    HostGXTlutObjInt *t = (HostGXTlutObjInt *)tlut_obj;
+    HostGXTlutRegionInt *r;
+    u32 tlut_offset;
+    if (t == NULL || gx->tlutRegionCallback == NULL) {
+        return;
+    }
+    r = (HostGXTlutRegionInt *)gx->tlutRegionCallback(tlut_name);
+    if (r == NULL) {
+        return;
+    }
+    __GXFlushTextureState();
+    GX_WRITE_RAS_REG(t->loadTlut0);
+    GX_WRITE_RAS_REG(r->loadTlut1);
+    __GXFlushTextureState();
+    tlut_offset = GET_REG_FIELD(r->loadTlut1, 10, 0);
+    SET_REG_FIELD(t->tlut, 10, 0, tlut_offset);
+    r->tlutObj = *t;
 }
 
 void GXInitTexObjData(GXTexObj *obj, void *image_ptr) {
@@ -779,7 +864,8 @@ void GXInitTexObjData(GXTexObj *obj, void *image_ptr) {
         u32 w = (t->image0 & 0x3FFu) + 1u;
         u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
         u32 fmt = (t->image0 >> 20) & 0xFu;
-        fzgx_gx_register_texture((int32_t)handle_id, s_tex_ptrs[handle_id], w, h, fmt);
+        fzgx_gx_register_texture_mips((int32_t)handle_id, s_tex_ptrs[handle_id], w, h, fmt,
+                                      host_tex_mip_levels(t), true);
     }
 }
 
@@ -951,7 +1037,8 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id) {
                 u32 h = ((t->image0 >> 10) & 0x3FFu) + 1u;
                 u32 fmt = (t->image0 >> 20) & 0xFu;
                 tex_id = (int32_t)handle_id;
-                fzgx_gx_register_texture_fast(tex_id, s_tex_ptrs[handle_id], w, h, fmt);
+                fzgx_gx_register_texture_mips(tex_id, s_tex_ptrs[handle_id], w, h, fmt,
+                                              host_tex_mip_levels(t), false);
             }
         }
         fzgx_gx_bind_texture(map, tex_id);

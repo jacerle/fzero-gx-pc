@@ -22,10 +22,26 @@ enum class GxTexFmt : uint8_t {
     Unknown = 0xFF,
 };
 
+enum class GxTlutFmt : uint8_t {
+    IA8 = 0,
+    RGB565 = 1,
+    RGB5A3 = 2,
+};
+
+struct GxDecodedMip {
+    uint32_t width{0};
+    uint32_t height{0};
+    std::vector<uint8_t> rgba8; // width * height * 4
+};
+
 const char* gx_tex_fmt_name(GxTexFmt fmt);
+bool gx_tex_fmt_is_paletted(GxTexFmt fmt);
 
 // Returns expected byte size of mip 0 for standard GameCube tiled texture formats.
 size_t gx_texture_mip0_bytes(uint32_t width, uint32_t height, GxTexFmt fmt);
+
+// Returns total byte size for `mip_levels` consecutive mip levels starting at (width, height).
+size_t gx_texture_total_bytes(uint32_t width, uint32_t height, GxTexFmt fmt, uint32_t mip_levels);
 
 // Decodes GameCube tiled texture (mip 0) into tightly packed RGBA8 (width * height * 4 bytes).
 bool decode_gx_texture(std::span<const uint8_t> src,
@@ -34,6 +50,27 @@ bool decode_gx_texture(std::span<const uint8_t> src,
                        GxTexFmt fmt,
                        std::vector<uint8_t>& out_rgba8,
                        std::string* error_out = nullptr);
+
+// Decodes paletted GameCube tiled texture (C4 / C8 / C14X2) using a big-endian 16-bit TLUT.
+bool decode_gx_texture_paletted(std::span<const uint8_t> src,
+                                uint32_t width,
+                                uint32_t height,
+                                GxTexFmt fmt,
+                                std::span<const uint8_t> tlut_bytes,
+                                GxTlutFmt tlut_fmt,
+                                std::vector<uint8_t>& out_rgba8,
+                                std::string* error_out = nullptr);
+
+// Decodes up to `max_mip_levels` consecutive mip levels (supporting both direct and paletted formats).
+bool decode_gx_texture_mips(std::span<const uint8_t> src,
+                            uint32_t width,
+                            uint32_t height,
+                            GxTexFmt fmt,
+                            uint32_t max_mip_levels,
+                            std::vector<GxDecodedMip>& out_mips,
+                            std::span<const uint8_t> tlut_bytes = {},
+                            GxTlutFmt tlut_fmt = GxTlutFmt::RGB5A3,
+                            std::string* error_out = nullptr);
 
 struct TplTexture {
     bool valid{false};

@@ -43,6 +43,9 @@ layout(set = 0, binding = 1) uniform GxTevUbo {
     uvec4 ind_counts;         // x: num_ind_stages, y: iref, z: ss0, w: ss1
     vec4 ind_mtx[6];          // 3 matrices x 2 rows: [m00, m01, m02, scale_factor], [m10, m11, m12, 0]
     uvec4 stage_ind[4];       // 16 raw 21-bit IND_CMD words packed 4 per uvec4
+    vec4 fog_bp_params;       // x: fog_a, y: fog_b_mag, z: exp2(24 - fog_b_shf), w: fog_c
+    vec4 fog_range_params;    // x: enable (0/1), y: center_px, z: efb_w / fb_w, w: from_bp (0/1)
+    vec4 fog_range_table[3];  // r[0..9] / 256.0 packed across 3 vec4s
 } u_tev;
 
 layout(set = 1, binding = 0) uniform sampler2D u_tex[8];
@@ -256,6 +259,29 @@ vec4 eval_gx_channel(uint ch, vec3 n, vec3 view_pos, bool vtx_has_color, bool vi
         out_c.a = mat_a;
     }
     return out_c;
+}
+
+float get_fog_range_entry(int idx) {
+    vec4 v = u_tev.fog_range_table[idx >> 2];
+    int lane = idx & 3;
+    if (lane == 0) return v.x;
+    if (lane == 1) return v.y;
+    if (lane == 2) return v.z;
+    return v.w;
+}
+
+float eval_fog_range_adj() {
+    if (u_tev.fog_range_params.x < 0.5) {
+        return 1.0;
+    }
+    float x_efb = gl_FragCoord.x * u_tev.fog_range_params.z;
+    float x_diff = abs(x_efb - u_tev.fog_range_params.y);
+    float scaled = clamp(x_diff / 32.0, 0.0, 10.0);
+    int idx = min(int(scaled), 9);
+    float frac = scaled - float(idx);
+    float v0 = (idx == 0) ? 1.0 : get_fog_range_entry(idx - 1);
+    float v1 = get_fog_range_entry(idx);
+    return mix(v0, v1, frac);
 }
 
 void main() {
@@ -499,20 +525,37 @@ void main() {
         discard;
     }
 
-    // Fog
+    // Fog (supports both BP 0xEE..0xF2 hardware params + GXSetFogRangeAdj 0xE8..0xED, and direct set_fog)
     if (enable_fog) {
-        float fog_t = clamp(
-            (v_view_depth - u_tev.alpha_refs_fog.z) / max(0.001, u_tev.alpha_refs_fog.w - u_tev.alpha_refs_fog.z),
-            0.0, 1.0);
+        float fog_adj = eval_fog_range_adj();
         uint ftype = u_tev.counts_and_alpha.z;
+        float fog_t = 0.0;
+        if (u_tev.fog_range_params.w > 0.5) {
+            float z_efb = clamp(gl_FragCoord.z, 0.0, 1.0);
+            bool is_ortho = ((ftype >> 3) & 1u) != 0u;
+            float ze = 0.0;
+            if (is_ortho) {
+                ze = u_tev.fog_bp_params.x * z_efb;
+            } else {
+                float denom = max(1.0, u_tev.fog_bp_params.y - z_efb * u_tev.fog_bp_params.z);
+                ze = (u_tev.fog_bp_params.x * 16777216.0) / denom;
+            }
+            fog_t = clamp(ze * fog_adj - u_tev.fog_bp_params.w, 0.0, 1.0);
+        } else {
+            fog_t = clamp(
+                (v_view_depth * fog_adj - u_tev.alpha_refs_fog.z) /
+                    max(0.001, u_tev.alpha_refs_fog.w - u_tev.alpha_refs_fog.z),
+                0.0, 1.0);
+        }
+        uint fsel = ftype & 7u;
         float fog_f = fog_t;
-        if (ftype == 4u || ftype == 12u) {
+        if (fsel == 4u) {
             fog_f = 1.0 - exp2(-8.0 * fog_t);
-        } else if (ftype == 5u) {
+        } else if (fsel == 5u) {
             fog_f = 1.0 - exp2(-8.0 * fog_t * fog_t);
-        } else if (ftype == 6u) {
+        } else if (fsel == 6u) {
             fog_f = exp2(-8.0 * (1.0 - fog_t));
-        } else if (ftype == 7u) {
+        } else if (fsel == 7u) {
             float u = 1.0 - fog_t;
             fog_f = exp2(-8.0 * u * u);
         }

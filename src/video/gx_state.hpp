@@ -148,11 +148,22 @@ struct GxTevConfig {
     float fog_near_z{0.1f};
     float fog_far_z{1000.0f};
     std::array<float, 4> fog_color{0.05f, 0.08f, 0.16f, 1.0f};
+    bool fog_params_from_bp{false};
+    float fog_a{0.0f};
+    uint32_t fog_b_mag{0};
+    uint32_t fog_b_shf{0};
+    float fog_c{0.0f};
+    bool fog_range_enable{false};
+    float fog_range_center{320.0f};
+    std::array<uint16_t, 10> fog_range_table{256, 256, 256, 256, 256, 256, 256, 256, 256, 256};
 
     bool enable_lighting{true};
     bool enable_textures{true};
     bool enable_fog{false};
 };
+
+// CPU reference evaluator for GameCube GX fog + GXSetFogRangeAdj (cylindrical fog range table).
+float evaluate_gx_fog_cpu(const GxTevConfig& cfg, float view_depth, float z_efb_01, float x_efb_px);
 
 // Builds a standard 1-stage TEV config (modulate Ras * Tex0 if textured, or Ras if untextured).
 GxTevConfig make_default_tev_config(bool textured, bool lit);
@@ -213,6 +224,14 @@ struct GxTexSamplerState {
     bool operator==(const GxTexSamplerState&) const = default;
 };
 
+struct GxTexTlutBinding {
+    uint16_t tmem_offset{0};
+    uint8_t format{0}; // 0=IA8, 1=RGB565, 2=RGB5A3
+    bool valid{false};
+
+    bool operator==(const GxTexTlutBinding&) const = default;
+};
+
 struct GxLight {
     std::array<float, 4> color{0.0f, 0.0f, 0.0f, 0.0f};
     std::array<float, 3> cos_att{1.0f, 0.0f, 0.0f};
@@ -247,6 +266,7 @@ struct GxDrawCommand {
     GxCompare depth_func{GxCompare::LEqual};
     std::array<int32_t, 8> tex_ids{-1, -1, -1, -1, -1, -1, -1, -1}; // >= 0x10000 => EFB copy slot
     std::array<GxTexSamplerState, 8> tex_samplers{};
+    std::array<GxTexTlutBinding, 8> tex_tluts{};
     std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
     bool has_viewport{false};
@@ -338,6 +358,7 @@ public:
     void set_alpha_compare(GxCompare comp0, uint8_t ref0, GxAlphaOp op, GxCompare comp1, uint8_t ref1);
     void set_fog(GxFogType type, float start_z, float end_z, float near_z, float far_z,
                  float r, float g, float b, float a);
+    void set_fog_range_adj(bool enable, uint16_t center, const std::array<uint16_t, 10>& table);
     void set_lighting_enabled(bool enabled);
     void set_textures_enabled(bool enabled);
     void bind_texture(uint32_t tex_map, int32_t tex_id);
@@ -347,6 +368,12 @@ public:
         uint32_t width{0};
         uint32_t height{0};
         uint32_t gx_fmt{0};
+        uint32_t mip_levels{1};
+        uint64_t generation{0};
+    };
+    struct LiveTlutDesc {
+        std::vector<uint8_t> bytes;
+        uint32_t num_entries{0};
         uint64_t generation{0};
     };
     void register_texture(int32_t tex_id,
@@ -354,9 +381,12 @@ public:
                           uint32_t width,
                           uint32_t height,
                           uint32_t gx_fmt,
-                          bool force_invalidate = true);
+                          bool force_invalidate = true,
+                          uint32_t mip_levels = 1);
+    void register_tlut_data(int32_t tlut_handle, const void* data, uint32_t num_entries);
     void invalidate_texture(int32_t tex_id);
     bool lookup_texture(int32_t tex_id, LiveTextureDesc& out) const;
+    bool lookup_tlut(uint16_t tmem_offset, LiveTlutDesc& out) const;
 
     // Immediate primitive submission (GXBegin / GXPosition / GXEnd style)
     void begin_primitive(uint8_t gx_prim_opcode, bool has_vertex_color = true, bool env_map_uv1 = false);
@@ -420,6 +450,7 @@ public:
         std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
         std::array<int32_t, 8> bound_tex{-1, -1, -1, -1, -1, -1, -1, -1};
         std::array<GxTexSamplerState, 8> tex_samplers{};
+        std::array<GxTexTlutBinding, 8> tex_tluts{};
         GxTevConfig tev{};
     };
     DecodedState decoded_state() const;
@@ -509,6 +540,8 @@ private:
     GxTevConfig tev_{};
     std::array<int32_t, 8> bound_tex_{-1, -1, -1, -1, -1, -1, -1, -1};
     std::array<GxTexSamplerState, 8> tex_samplers_{};
+    std::array<GxTexTlutBinding, 8> bound_tlut_{};
+    int32_t pending_tlut_handle_{0};
 
     // Active primitive assembly
     bool in_primitive_{false};
@@ -531,6 +564,13 @@ private:
     float interp_alpha_{1.0f};
     std::unordered_map<int32_t, LiveTextureDesc> live_textures_;
     uint64_t live_texture_gen_{0};
+    struct TlutSourceData {
+        const void* data{nullptr};
+        uint32_t num_entries{0};
+    };
+    std::unordered_map<int32_t, TlutSourceData> tlut_sources_;
+    std::unordered_map<uint16_t, LiveTlutDesc> tlut_slots_;
+    uint64_t live_tlut_gen_{0};
 };
 
 GxStateProcessor& global_gx_state();

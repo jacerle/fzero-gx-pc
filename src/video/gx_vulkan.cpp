@@ -49,11 +49,14 @@ struct alignas(16) GxTevUboGpu {
     uint32_t swap_tables[4][4];
     uint32_t stage_color[16][4];
     uint32_t stage_alpha[16][4];
-    uint32_t ind_counts[4]; // x: num_ind_stages, y: iref, z: ss0, w: ss1
-    float ind_mtx[6][4];    // 3 matrices x 2 rows: [m00, m01, m02, scale_factor], [m10, m11, m12, 0]
+    uint32_t ind_counts[4];      // x: num_ind_stages, y: iref, z: ss0, w: ss1
+    float ind_mtx[6][4];         // 3 matrices x 2 rows: [m00, m01, m02, scale_factor], [m10, m11, m12, 0]
     uint32_t stage_ind[4][4];
+    float fog_bp_params[4];      // x: fog_a, y: fog_b_mag, z: exp2(24 - fog_b_shf), w: fog_c
+    float fog_range_params[4];   // x: enable (0/1), y: center_px, z: efb_w / fb_w, w: from_bp (0/1)
+    float fog_range_table[3][4]; // r[0..9] / 256.0f packed across 3 vec4s
 };
-static_assert(sizeof(GxTevUboGpu) == 928);
+static_assert(sizeof(GxTevUboGpu) == 1008);
 
 VkDeviceSize align_up_dev(VkDeviceSize v, VkDeviceSize align) {
     if (align <= 1) return v;
@@ -64,7 +67,8 @@ void pack_tev_ubo(const GxTevConfig& cfg,
                   bool viewer_textures,
                   bool viewer_lighting,
                   bool viewer_fog,
-                  GxTevUboGpu& out) {
+                  GxTevUboGpu& out,
+                  float efb_inv_scale_x = 1.0f) {
     std::memset(&out, 0, sizeof(out));
     out.counts_and_alpha[0] = std::clamp<uint32_t>(cfg.num_stages, 1u, 16u);
     out.counts_and_alpha[1] = (static_cast<uint32_t>(cfg.alpha_comp0) & 0xFu) |
@@ -137,6 +141,18 @@ void pack_tev_ubo(const GxTevConfig& cfg,
         out.ind_mtx[m * 2u + 1u][1] = cfg.ind_mtx[m][4];
         out.ind_mtx[m * 2u + 1u][2] = cfg.ind_mtx[m][5];
         out.ind_mtx[m * 2u + 1u][3] = 0.0f;
+    }
+
+    out.fog_bp_params[0] = cfg.fog_a;
+    out.fog_bp_params[1] = static_cast<float>(cfg.fog_b_mag);
+    out.fog_bp_params[2] = std::ldexp(1.0f, 24 - static_cast<int>(cfg.fog_b_shf));
+    out.fog_bp_params[3] = cfg.fog_c;
+    out.fog_range_params[0] = cfg.fog_range_enable ? 1.0f : 0.0f;
+    out.fog_range_params[1] = cfg.fog_range_center;
+    out.fog_range_params[2] = efb_inv_scale_x;
+    out.fog_range_params[3] = cfg.fog_params_from_bp ? 1.0f : 0.0f;
+    for (size_t i = 0; i < 10; ++i) {
+        out.fog_range_table[i >> 2][i & 3u] = static_cast<float>(cfg.fog_range_table[i]) / 256.0f;
     }
 }
 
@@ -292,11 +308,20 @@ uint32_t make_pipeline_key(GxCullMode cull,
            ((static_cast<uint32_t>(blend.logic_op) & 0xFu) << 21);
 }
 
-uint32_t make_sampler_key(GxWrapMode ws, GxWrapMode wt, bool mag_nearest, bool min_nearest) {
-    return (static_cast<uint32_t>(ws) & 0x3u) |
-           ((static_cast<uint32_t>(wt) & 0x3u) << 2) |
-           ((mag_nearest ? 1u : 0u) << 4) |
-           ((min_nearest ? 1u : 0u) << 5);
+uint64_t make_sampler_key(const GxTexSamplerState& s) {
+    const uint32_t min_lod_q = static_cast<uint32_t>(std::lround(std::clamp(s.min_lod, 0.0f, 10.0f) * 16.0f)) & 0xFFu;
+    const uint32_t max_lod_q = static_cast<uint32_t>(std::lround(std::clamp(s.max_lod, 0.0f, 10.0f) * 16.0f)) & 0xFFu;
+    const uint32_t bias_q = static_cast<uint8_t>(static_cast<int8_t>(
+        std::lround(std::clamp(s.lod_bias, -4.0f, 3.99f) * 32.0f)));
+    return (static_cast<uint64_t>(s.wrap_s) & 0x3ull) |
+           ((static_cast<uint64_t>(s.wrap_t) & 0x3ull) << 2) |
+           ((s.mag_nearest ? 1ull : 0ull) << 4) |
+           ((s.min_nearest ? 1ull : 0ull) << 5) |
+           ((static_cast<uint64_t>(s.mip_mode) & 0x3ull) << 6) |
+           ((static_cast<uint64_t>(s.max_aniso) & 0x3ull) << 8) |
+           (static_cast<uint64_t>(min_lod_q) << 16) |
+           (static_cast<uint64_t>(max_lod_q) << 24) |
+           (static_cast<uint64_t>(bias_q) << 32);
 }
 
 void cmd_image_barrier(VkCommandBuffer cmd,
@@ -307,7 +332,8 @@ void cmd_image_barrier(VkCommandBuffer cmd,
                        VkPipelineStageFlags2 src_stage,
                        VkAccessFlags2 src_access,
                        VkPipelineStageFlags2 dst_stage,
-                       VkAccessFlags2 dst_access) {
+                       VkAccessFlags2 dst_access,
+                       uint32_t level_count = 1) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = src_stage;
     b.srcAccessMask = src_access;
@@ -316,7 +342,7 @@ void cmd_image_barrier(VkCommandBuffer cmd,
     b.oldLayout = old_layout;
     b.newLayout = new_layout;
     b.image = image;
-    b.subresourceRange = {aspect, 0, 1, 0, 1};
+    b.subresourceRange = {aspect, 0, level_count, 0, 1};
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1;
     dep.pImageMemoryBarriers = &b;
@@ -445,26 +471,68 @@ bool GxVulkanBackend::upload_rgba_texture(uint32_t width,
                                           uint32_t height,
                                           const uint8_t* rgba,
                                           GpuTexture& out_tex) {
-    destroy_texture(out_tex);
     if (!rgba || width == 0 || height == 0) {
+        destroy_texture(out_tex);
+        return false;
+    }
+    std::vector<GxDecodedMip> mips(1);
+    mips[0].width = width;
+    mips[0].height = height;
+    const size_t nbytes = static_cast<size_t>(width) * height * 4u;
+    mips[0].rgba8.assign(rgba, rgba + nbytes);
+    return upload_rgba_texture_mips(mips, out_tex);
+}
+
+bool GxVulkanBackend::upload_rgba_texture_mips(const std::vector<GxDecodedMip>& mips,
+                                               GpuTexture& out_tex) {
+    destroy_texture(out_tex);
+    if (mips.empty() || mips[0].width == 0 || mips[0].height == 0 || mips[0].rgba8.empty()) {
         return false;
     }
 
-    const VkDeviceSize byte_count = static_cast<VkDeviceSize>(width) * height * 4u;
+    const uint32_t width = mips[0].width;
+    const uint32_t height = mips[0].height;
+    const uint32_t mip_levels = static_cast<uint32_t>(mips.size());
+
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mip_levels);
+    VkDeviceSize total_bytes = 0;
+    for (uint32_t level = 0; level < mip_levels; ++level) {
+        const auto& m = mips[level];
+        const size_t expected = static_cast<size_t>(m.width) * m.height * 4u;
+        if (m.width == 0 || m.height == 0 || m.rgba8.size() < expected) {
+            return false;
+        }
+        total_bytes = align_up_dev(total_bytes, 4u);
+        VkBufferImageCopy r{};
+        r.bufferOffset = total_bytes;
+        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        r.imageExtent = {m.width, m.height, 1};
+        regions.push_back(r);
+        total_bytes += expected;
+    }
+
     GpuBuffer staging{};
-    if (!create_buffer(byte_count,
+    if (!create_buffer(total_bytes,
                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                        staging,
-                       rgba)) {
+                       nullptr,
+                       true)) {
         return false;
+    }
+    auto* dst = static_cast<uint8_t*>(staging.mapped);
+    for (uint32_t level = 0; level < mip_levels; ++level) {
+        const auto& m = mips[level];
+        const size_t expected = static_cast<size_t>(m.width) * m.height * 4u;
+        std::memcpy(dst + regions[level].bufferOffset, m.rgba8.data(), expected);
     }
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = VK_FORMAT_R8G8B8A8_UNORM;
     ici.extent = {width, height, 1};
-    ici.mipLevels = 1;
+    ici.mipLevels = mip_levels;
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -498,18 +566,18 @@ bool GxVulkanBackend::upload_rgba_texture(uint32_t width,
         cmd_image_barrier(cmd, out_tex.image, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
-                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          mip_levels);
 
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageExtent = {width, height, 1};
         vkCmdCopyBufferToImage(cmd, staging.buffer, out_tex.image,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<uint32_t>(regions.size()), regions.data());
 
         cmd_image_barrier(cmd, out_tex.image, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+                          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                          mip_levels);
     });
 
     destroy_buffer(staging);
@@ -522,7 +590,7 @@ bool GxVulkanBackend::upload_rgba_texture(uint32_t width,
     ivci.image = out_tex.image;
     ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, 1};
     if (vkCreateImageView(device_, &ivci, nullptr, &out_tex.view) != VK_SUCCESS) {
         destroy_texture(out_tex);
         return false;
@@ -635,29 +703,55 @@ void GxVulkanBackend::destroy_texture(GpuTexture& tex) {
     tex.valid = false;
 }
 
-VkSampler GxVulkanBackend::get_or_create_sampler(GxWrapMode wrap_s,
-                                                 GxWrapMode wrap_t,
-                                                 bool mag_nearest,
-                                                 bool min_nearest) {
-    const uint32_t key = make_sampler_key(wrap_s, wrap_t, mag_nearest, min_nearest);
+VkSampler GxVulkanBackend::get_or_create_sampler(const GxTexSamplerState& state) {
+    const uint64_t key = make_sampler_key(state);
     auto it = sampler_cache_.find(key);
     if (it != sampler_cache_.end()) {
         return it->second;
     }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sci.magFilter = mag_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    sci.minFilter = min_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    sci.addressModeU = to_vk_address_mode(wrap_s);
-    sci.addressModeV = to_vk_address_mode(wrap_t);
+    sci.magFilter = state.mag_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    sci.minFilter = state.min_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    sci.addressModeU = to_vk_address_mode(state.wrap_s);
+    sci.addressModeV = to_vk_address_mode(state.wrap_t);
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    sci.maxLod = 1.0f;
+    if (state.mip_mode == 0u) {
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.minLod = 0.0f;
+        sci.maxLod = 0.0f;
+        sci.mipLodBias = 0.0f;
+    } else {
+        sci.mipmapMode = (state.mip_mode == 2u) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sci.minLod = std::clamp(state.min_lod, 0.0f, 10.0f);
+        sci.maxLod = std::max(sci.minLod, std::clamp(state.max_lod, 0.0f, 10.0f));
+        sci.mipLodBias = std::clamp(state.lod_bias, -4.0f, 3.99f);
+    }
+    if (supports_anisotropy_ && state.max_aniso > 0u) {
+        const float desired_aniso = (state.max_aniso == 1u) ? 2.0f : 4.0f;
+        sci.anisotropyEnable = VK_TRUE;
+        sci.maxAnisotropy = std::min(desired_aniso, max_anisotropy_);
+    }
 
     VkSampler smp = VK_NULL_HANDLE;
     vkCreateSampler(device_, &sci, nullptr, &smp);
     sampler_cache_[key] = smp;
     return smp;
+}
+
+VkSampler GxVulkanBackend::get_or_create_sampler(GxWrapMode wrap_s,
+                                                 GxWrapMode wrap_t,
+                                                 bool mag_nearest,
+                                                 bool min_nearest) {
+    GxTexSamplerState state{};
+    state.wrap_s = wrap_s;
+    state.wrap_t = wrap_t;
+    state.mag_nearest = mag_nearest;
+    state.min_nearest = min_nearest;
+    state.mip_mode = 0u;
+    state.min_lod = 0.0f;
+    state.max_lod = 0.0f;
+    return get_or_create_sampler(state);
 }
 
 VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
@@ -864,6 +958,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
                                  VkFormat depth_format,
                                  bool supports_wireframe,
                                  bool supports_logic_op,
+                                 bool supports_anisotropy,
                                  std::string* error_out) {
     physical_device_ = phys;
     device_ = device;
@@ -874,9 +969,11 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
     depth_format_ = depth_format;
     supports_wireframe_ = supports_wireframe;
     supports_logic_op_ = supports_logic_op;
+    supports_anisotropy_ = supports_anisotropy;
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(phys, &props);
+    max_anisotropy_ = std::max(1.0f, props.limits.maxSamplerAnisotropy);
     min_ubo_align_ = std::max<VkDeviceSize>(16, props.limits.minUniformBufferOffsetAlignment);
     cam_stride_ = align_up_dev(sizeof(GxCameraUboGpu), min_ubo_align_);
     tev_stride_ = align_up_dev(sizeof(GxTevUboGpu), min_ubo_align_);
@@ -1757,24 +1854,29 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         }
         if (tev_ubos_[fi].mapped) {
             GxTevUboGpu tev{};
-            pack_tev_ubo(d.tev, viewer_.textures_enabled, viewer_.lighting_enabled, viewer_.fog_enabled, tev);
+            const float efb_inv_scale_x = (width > 0) ? (static_cast<float>(std::max(1u, frame.efb_width)) / static_cast<float>(width)) : 1.0f;
+            pack_tev_ubo(d.tev, viewer_.textures_enabled, viewer_.lighting_enabled, viewer_.fog_enabled, tev, efb_inv_scale_x);
             std::memcpy(static_cast<uint8_t*>(tev_ubos_[fi].mapped) + tev_off, &tev, sizeof(tev));
         }
 
-        // Resolve texture bindings & per-texture wrap/filter samplers for this draw
+        // Resolve texture bindings, paletted TLUTs, mipmaps & per-texture wrap/filter/LOD samplers
         uint64_t mat_key = 14695981039346656037ull;
         std::array<uint64_t, 8> cur_gens{};
-        std::array<uint32_t, 8> cur_smp_keys{};
+        std::array<uint64_t, 8> cur_smp_keys{};
+        std::array<GxTexSamplerState, 8> eff_samplers{};
         for (uint32_t t = 0; t < 8; ++t) {
             const int32_t id = d.tex_ids[t];
             const auto& ts = d.tex_samplers[t];
             const bool efb_default_clamp = !ts.has_mode0 &&
                                            id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase);
-            const GxWrapMode ws = efb_default_clamp ? GxWrapMode::Clamp : ts.wrap_s;
-            const GxWrapMode wt = efb_default_clamp ? GxWrapMode::Clamp : ts.wrap_t;
-            const bool mag_n = efb_default_clamp ? false : ts.mag_nearest;
-            const bool min_n = efb_default_clamp ? false : ts.min_nearest;
-            const uint32_t skey = make_sampler_key(ws, wt, mag_n, min_n);
+            GxTexSamplerState eff = ts;
+            if (efb_default_clamp) {
+                eff = GxTexSamplerState{};
+                eff.wrap_s = GxWrapMode::Clamp;
+                eff.wrap_t = GxWrapMode::Clamp;
+            }
+            eff_samplers[t] = eff;
+            const uint64_t skey = make_sampler_key(eff);
             cur_smp_keys[t] = skey;
 
             mat_key ^= static_cast<uint32_t>(id);
@@ -1789,7 +1891,18 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             } else if (id > 0) {
                 GxStateProcessor::LiveTextureDesc desc{};
                 if (global_gx_state().lookup_texture(id, desc)) {
-                    cur_gens[t] = desc.generation;
+                    uint64_t g = desc.generation;
+                    const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
+                    if (gx_tex_fmt_is_paletted(fmt) && d.tex_tluts[t].valid) {
+                        mat_key ^= static_cast<uint64_t>(d.tex_tluts[t].tmem_offset) |
+                                   (static_cast<uint64_t>(d.tex_tluts[t].format) << 16);
+                        mat_key *= 1099511628211ull;
+                        GxStateProcessor::LiveTlutDesc tlut_desc{};
+                        if (global_gx_state().lookup_tlut(d.tex_tluts[t].tmem_offset, tlut_desc)) {
+                            g ^= (tlut_desc.generation * 0x9E3779B97F4A7C15ull);
+                        }
+                    }
+                    cur_gens[t] = g;
                 }
             }
         }
@@ -1811,7 +1924,7 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             dsai.descriptorSetCount = 1;
             dsai.pSetLayouts = &mat_desc_layout_;
             if (vkAllocateDescriptorSets(device_, &dsai, &mat_set) == VK_SUCCESS) {
-                auto resolve_view = [&](int32_t id) -> VkImageView {
+                auto resolve_view = [&](uint32_t slot, int32_t id) -> VkImageView {
                     if (id == -2 && checker_fallback_.valid) return checker_fallback_.view;
                     if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
                         auto eit = efb_textures_.find(static_cast<uint32_t>(id));
@@ -1824,8 +1937,31 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                     if (id > 0 && id < static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
                         GxStateProcessor::LiveTextureDesc desc{};
                         if (global_gx_state().lookup_texture(id, desc)) {
-                            auto lit = live_textures_.find(id);
-                            if (lit != live_textures_.end() && lit->second.generation == desc.generation) {
+                            const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
+                            const bool is_paletted = gx_tex_fmt_is_paletted(fmt);
+                            const auto& tlut_bind = d.tex_tluts[slot];
+                            GxStateProcessor::LiveTlutDesc tlut_desc{};
+                            const bool has_tlut = is_paletted && tlut_bind.valid &&
+                                                  global_gx_state().lookup_tlut(tlut_bind.tmem_offset, tlut_desc);
+                            const uint64_t tlut_gen = has_tlut ? tlut_desc.generation : 0ull;
+                            uint32_t desired_mips = std::max(1u, desc.mip_levels);
+                            if (eff_samplers[slot].has_mode0 && eff_samplers[slot].mip_mode > 0u) {
+                                const uint32_t smp_mips =
+                                    static_cast<uint32_t>(std::floor(std::max(0.0f, eff_samplers[slot].max_lod))) + 1u;
+                                desired_mips = std::min(desired_mips, smp_mips);
+                            }
+
+                            const uint64_t tex_cache_key =
+                                (static_cast<uint64_t>(static_cast<uint32_t>(id)) << 32) |
+                                (is_paletted
+                                     ? (static_cast<uint64_t>(tlut_bind.tmem_offset) |
+                                        (static_cast<uint64_t>(tlut_bind.format) << 16) | (1ull << 24))
+                                     : 0ull);
+                            auto lit = live_textures_.find(tex_cache_key);
+                            if (lit != live_textures_.end() &&
+                                lit->second.generation == desc.generation &&
+                                lit->second.tlut_generation == tlut_gen &&
+                                lit->second.mip_levels == desired_mips) {
                                 return lit->second.gpu.valid ? lit->second.gpu.view : white_fallback_.view;
                             }
                             if (lit != live_textures_.end() && lit->second.gpu.valid) {
@@ -1833,34 +1969,37 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                                 lit->second.gpu = GpuTexture{};
                             }
                             if (desc.data && desc.width > 0 && desc.width <= 1024 &&
-                                desc.height > 0 && desc.height <= 1024) {
-                                const auto fmt = static_cast<GxTexFmt>(desc.gx_fmt);
-                                const size_t src_bytes = gx_texture_mip0_bytes(desc.width, desc.height, fmt);
-                                std::vector<uint8_t> rgba;
+                                desc.height > 0 && desc.height <= 1024 &&
+                                (!is_paletted || has_tlut)) {
+                                const size_t src_bytes =
+                                    gx_texture_total_bytes(desc.width, desc.height, fmt, desired_mips);
+                                std::vector<GxDecodedMip> decoded_mips;
                                 GpuTexture gpu_tex{};
+                                const std::span<const uint8_t> tlut_span =
+                                    has_tlut ? std::span<const uint8_t>(tlut_desc.bytes) : std::span<const uint8_t>{};
+                                const auto tlut_fmt =
+                                    static_cast<GxTlutFmt>(std::min<uint8_t>(tlut_bind.format, 2u));
                                 if (src_bytes > 0 &&
-                                    decode_gx_texture(
+                                    decode_gx_texture_mips(
                                         std::span<const uint8_t>(static_cast<const uint8_t*>(desc.data), src_bytes),
-                                        desc.width, desc.height, fmt, rgba, nullptr) &&
-                                    upload_rgba_texture(desc.width, desc.height, rgba.data(), gpu_tex)) {
-                                    live_textures_[id] = CachedLiveTexture{gpu_tex, desc.generation};
+                                        desc.width, desc.height, fmt, desired_mips, decoded_mips,
+                                        tlut_span, tlut_fmt, nullptr) &&
+                                    upload_rgba_texture_mips(decoded_mips, gpu_tex)) {
+                                    live_textures_[tex_cache_key] =
+                                        CachedLiveTexture{gpu_tex, desc.generation, tlut_gen, desired_mips};
                                     return gpu_tex.view;
                                 }
                             }
-                            live_textures_[id] = CachedLiveTexture{GpuTexture{}, desc.generation};
+                            live_textures_[tex_cache_key] =
+                                CachedLiveTexture{GpuTexture{}, desc.generation, tlut_gen, desired_mips};
                         }
                     }
                     return white_fallback_.view;
                 };
                 VkDescriptorImageInfo imgs[8]{};
                 for (uint32_t t = 0; t < 8; ++t) {
-                    const uint32_t skey = cur_smp_keys[t];
-                    const auto ws = static_cast<GxWrapMode>(skey & 0x3u);
-                    const auto wt = static_cast<GxWrapMode>((skey >> 2) & 0x3u);
-                    const bool mag_n = ((skey >> 4) & 1u) != 0u;
-                    const bool min_n = ((skey >> 5) & 1u) != 0u;
-                    VkSampler smp = get_or_create_sampler(ws, wt, mag_n, min_n);
-                    imgs[t] = {smp, resolve_view(d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                    VkSampler smp = get_or_create_sampler(eff_samplers[t]);
+                    imgs[t] = {smp, resolve_view(t, d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 }
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 w.dstSet = mat_set;

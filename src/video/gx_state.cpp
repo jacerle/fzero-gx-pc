@@ -551,6 +551,54 @@ void evaluate_gx_lighting_cpu(const GxDrawCommand& draw,
     out_ras1 = eval_chan(1u);
 }
 
+float evaluate_gx_fog_cpu(const GxTevConfig& cfg, float view_depth, float z_efb_01, float x_efb_px) {
+    if (!cfg.enable_fog || cfg.fog_type == GxFogType::None) {
+        return 0.0f;
+    }
+    float adj = 1.0f;
+    if (cfg.fog_range_enable) {
+        const float x_diff = std::abs(x_efb_px - cfg.fog_range_center);
+        const float scaled = std::clamp(x_diff / 32.0f, 0.0f, 10.0f);
+        const int idx = std::min(static_cast<int>(scaled), 9);
+        const float frac = scaled - static_cast<float>(idx);
+        const float v0 = (idx == 0) ? 1.0f : (static_cast<float>(cfg.fog_range_table[static_cast<size_t>(idx - 1)]) / 256.0f);
+        const float v1 = static_cast<float>(cfg.fog_range_table[static_cast<size_t>(idx)]) / 256.0f;
+        adj = v0 + (v1 - v0) * frac;
+    }
+    float fog_t = 0.0f;
+    const uint32_t ftype = static_cast<uint32_t>(cfg.fog_type);
+    if (cfg.fog_params_from_bp) {
+        const bool is_ortho = ((ftype >> 3) & 1u) != 0u;
+        float ze = 0.0f;
+        if (is_ortho) {
+            ze = cfg.fog_a * z_efb_01;
+        } else {
+            const float denom = std::max(
+                1.0f,
+                static_cast<float>(cfg.fog_b_mag) - z_efb_01 * std::ldexp(1.0f, 24 - static_cast<int>(cfg.fog_b_shf)));
+            ze = (cfg.fog_a * 16777216.0f) / denom;
+        }
+        fog_t = std::clamp(ze * adj - cfg.fog_c, 0.0f, 1.0f);
+    } else {
+        fog_t = std::clamp(
+            (view_depth * adj - cfg.fog_start_z) / std::max(0.001f, cfg.fog_end_z - cfg.fog_start_z),
+            0.0f, 1.0f);
+    }
+    const uint32_t fsel = ftype & 7u;
+    float fog_f = fog_t;
+    if (fsel == 4u) {
+        fog_f = 1.0f - std::exp2(-8.0f * fog_t);
+    } else if (fsel == 5u) {
+        fog_f = 1.0f - std::exp2(-8.0f * fog_t * fog_t);
+    } else if (fsel == 6u) {
+        fog_f = std::exp2(-8.0f * (1.0f - fog_t));
+    } else if (fsel == 7u) {
+        const float u = 1.0f - fog_t;
+        fog_f = std::exp2(-8.0f * u * u);
+    }
+    return std::clamp(fog_f, 0.0f, 1.0f);
+}
+
 GxStateProcessor::GxStateProcessor() {
     reset_state();
 }
@@ -558,6 +606,9 @@ GxStateProcessor::GxStateProcessor() {
 void GxStateProcessor::reset_state() {
     std::lock_guard lock(mu_);
     live_textures_.clear();
+    tlut_sources_.clear();
+    tlut_slots_.clear();
+    pending_tlut_handle_ = 0;
     for (auto& mtx : pos_mtx_) {
         mtx = {1.0f, 0.0f, 0.0f, 0.0f,
                0.0f, 1.0f, 0.0f, 0.0f,
@@ -641,6 +692,7 @@ void GxStateProcessor::reset_state() {
     tev_ = make_default_tev_config(true, true);
     bound_tex_ = {-1, -1, -1, -1, -1, -1, -1, -1};
     tex_samplers_.fill(GxTexSamplerState{});
+    bound_tlut_.fill(GxTexTlutBinding{});
     in_primitive_ = false;
     prim_verts_.clear();
     fifo_staging_.clear();
@@ -836,7 +888,15 @@ void GxStateProcessor::set_fog(GxFogType type, float start_z, float end_z, float
     tev_.fog_near_z = near_z;
     tev_.fog_far_z = far_z;
     tev_.fog_color = {r, g, b, a};
+    tev_.fog_params_from_bp = false;
     tev_.enable_fog = (type != GxFogType::None);
+}
+
+void GxStateProcessor::set_fog_range_adj(bool enable, uint16_t center, const std::array<uint16_t, 10>& table) {
+    std::lock_guard lock(mu_);
+    tev_.fog_range_enable = enable;
+    tev_.fog_range_center = static_cast<float>(center);
+    tev_.fog_range_table = table;
 }
 
 void GxStateProcessor::set_lighting_enabled(bool enabled) {
@@ -918,6 +978,7 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
     d.depth_func = depth_func_;
     d.tex_ids = bound_tex_;
     d.tex_samplers = tex_samplers_;
+    d.tex_tluts = bound_tlut_;
     d.viewport = viewport_;
     d.scissor = scissor_;
     d.has_viewport = has_viewport_;
@@ -949,6 +1010,7 @@ void GxStateProcessor::emit_draw(uint32_t first_index, uint32_t index_count, boo
             prev.lights_gen == d.lights_gen &&
             prev.tex_ids == d.tex_ids &&
             prev.tex_samplers == d.tex_samplers &&
+            prev.tex_tluts == d.tex_tluts &&
             prev.scissor == d.scissor &&
             prev.viewport == d.viewport &&
             prev.mvp == d.mvp &&
@@ -1279,6 +1341,26 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
         copy_clear_rgba_[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
     } else if (reg_id == 0x51u) { // GX_BP_REG_COPYCLEARZ
         copy_clear_z_ = reg_val & 0x00FFFFFFu;
+    } else if (reg_id == 0x64u) { // GX_BP_REG_TMEMTLUTSRC
+        pending_tlut_handle_ = static_cast<int32_t>(reg_val & 0x1FFFFFu);
+    } else if (reg_id == 0x65u) { // GX_BP_REG_TMEMTLUTDST
+        const uint16_t tmem_offset = static_cast<uint16_t>(reg_val & 0x3FFu);
+        const uint32_t size_blocks = (reg_val >> 10) & 0x7FFu;
+        auto sit = tlut_sources_.find(pending_tlut_handle_);
+        if (sit != tlut_sources_.end() && sit->second.data != nullptr && sit->second.num_entries > 0u) {
+            uint32_t entries = sit->second.num_entries;
+            if (size_blocks > 0u) {
+                entries = std::min(entries, size_blocks * 16u);
+            }
+            entries = std::min(entries, 16384u);
+            const size_t byte_len = static_cast<size_t>(entries) * 2u;
+            LiveTlutDesc desc{};
+            desc.bytes.resize(byte_len);
+            std::memcpy(desc.bytes.data(), sit->second.data, byte_len);
+            desc.num_entries = entries;
+            desc.generation = ++live_tlut_gen_;
+            tlut_slots_[tmem_offset] = std::move(desc);
+        }
     } else if ((reg_id >= 0x80u && reg_id <= 0x83u) || (reg_id >= 0xA0u && reg_id <= 0xA3u)) { // GX_BP_REG_SETMODE0_0..7
         const uint32_t map = (reg_id < 0xA0u) ? static_cast<uint32_t>(reg_id - 0x80u)
                                               : static_cast<uint32_t>(reg_id - 0xA0u + 4u);
@@ -1310,6 +1392,12 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
         if (handle_id > 0u) {
             bound_tex_[map] = static_cast<int32_t>(handle_id);
         }
+    } else if ((reg_id >= 0x98u && reg_id <= 0x9Bu) || (reg_id >= 0xB8u && reg_id <= 0xBBu)) { // GX_BP_REG_SETTLUT_TEX0..7
+        const uint32_t map = (reg_id < 0xB8u) ? static_cast<uint32_t>(reg_id - 0x98u)
+                                              : static_cast<uint32_t>(reg_id - 0xB8u + 4u);
+        bound_tlut_[map].tmem_offset = static_cast<uint16_t>(reg_val & 0x3FFu);
+        bound_tlut_[map].format = static_cast<uint8_t>((reg_val >> 10) & 3u);
+        bound_tlut_[map].valid = true;
     } else if (reg_id >= 0xC0u && reg_id <= 0xDFu) {
         const uint32_t stage = (reg_id - 0xC0u) >> 1;
         auto& st = tev_.stages[stage];
@@ -1364,11 +1452,32 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
                 tev_.tev_regs[ridx][1] = sext11(reg_val >> 12);
             }
         }
-    } else if (reg_id == 0xF1u) { // GX_BP_REG_FOGPARAM3
+    } else if (reg_id == 0xE8u) { // GX_BP_REG_FOGRANGE
+        const int32_t raw_center = static_cast<int32_t>(reg_val & 0x3FFu);
+        tev_.fog_range_center = static_cast<float>(raw_center - 342);
+        tev_.fog_range_enable = ((reg_val >> 10) & 1u) != 0u;
+    } else if (reg_id >= 0xE9u && reg_id <= 0xEDu) { // GX_BP_REG_FOGRANGEK0..4
+        const uint32_t pair = static_cast<uint32_t>(reg_id - 0xE9u);
+        tev_.fog_range_table[pair * 2u] = static_cast<uint16_t>(reg_val & 0xFFFu);
+        tev_.fog_range_table[pair * 2u + 1u] = static_cast<uint16_t>((reg_val >> 12) & 0xFFFu);
+    } else if (reg_id == 0xEEu) { // GX_BP_REG_FOGPARAM0 (20-bit float a)
+        const uint32_t a_bits = (reg_val & 0xFFFFFu) << 12;
+        std::memcpy(&tev_.fog_a, &a_bits, sizeof(float));
+        tev_.fog_params_from_bp = true;
+    } else if (reg_id == 0xEFu) { // GX_BP_REG_FOGPARAM1 (24-bit b_mag)
+        tev_.fog_b_mag = reg_val & 0xFFFFFFu;
+        tev_.fog_params_from_bp = true;
+    } else if (reg_id == 0xF0u) { // GX_BP_REG_FOGPARAM2 (5-bit b_shf)
+        tev_.fog_b_shf = reg_val & 0x1Fu;
+        tev_.fog_params_from_bp = true;
+    } else if (reg_id == 0xF1u) { // GX_BP_REG_FOGPARAM3 (20-bit float c + proj + fsel)
+        const uint32_t c_bits = (reg_val & 0xFFFFFu) << 12;
+        std::memcpy(&tev_.fog_c, &c_bits, sizeof(float));
         const uint32_t fsel = (reg_val >> 21) & 7u;
         const uint32_t proj = (reg_val >> 20) & 1u;
         tev_.fog_type = static_cast<GxFogType>((proj << 3) | fsel);
         tev_.enable_fog = (fsel != 0u);
+        tev_.fog_params_from_bp = true;
     } else if (reg_id == 0xF2u) { // GX_BP_REG_FOGCOLOR
         tev_.fog_color[0] = static_cast<float>((reg_val >> 16) & 0xFFu) / 255.0f;
         tev_.fog_color[1] = static_cast<float>((reg_val >> 8) & 0xFFu) / 255.0f;
@@ -2021,6 +2130,7 @@ GxStateProcessor::DecodedState GxStateProcessor::decoded_state() const {
     s.scissor = scissor_;
     s.bound_tex = bound_tex_;
     s.tex_samplers = tex_samplers_;
+    s.tex_tluts = bound_tlut_;
     s.tev = tev_;
     return s;
 }
@@ -2035,22 +2145,33 @@ void GxStateProcessor::register_texture(int32_t tex_id,
                                         uint32_t width,
                                         uint32_t height,
                                         uint32_t gx_fmt,
-                                        bool force_invalidate) {
+                                        bool force_invalidate,
+                                        uint32_t mip_levels) {
     if (tex_id <= 0 || !data || width == 0 || height == 0) {
         return;
     }
+    const uint32_t mips = std::max(1u, mip_levels);
     std::lock_guard lock(mu_);
     auto it = live_textures_.find(tex_id);
     const bool meta_same = (it != live_textures_.end() &&
                             it->second.data == data &&
                             it->second.width == width &&
                             it->second.height == height &&
-                            it->second.gx_fmt == gx_fmt);
+                            it->second.gx_fmt == gx_fmt &&
+                            it->second.mip_levels == mips);
     if (meta_same && !force_invalidate) {
         return;
     }
     const uint64_t gen = ++live_texture_gen_;
-    live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt, gen};
+    live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt, mips, gen};
+}
+
+void GxStateProcessor::register_tlut_data(int32_t tlut_handle, const void* data, uint32_t num_entries) {
+    if (tlut_handle <= 0 || !data || num_entries == 0u) {
+        return;
+    }
+    std::lock_guard lock(mu_);
+    tlut_sources_[tlut_handle] = TlutSourceData{data, num_entries};
 }
 
 void GxStateProcessor::invalidate_texture(int32_t tex_id) {
@@ -2068,6 +2189,16 @@ bool GxStateProcessor::lookup_texture(int32_t tex_id, LiveTextureDesc& out) cons
     std::lock_guard lock(mu_);
     auto it = live_textures_.find(tex_id);
     if (it == live_textures_.end()) {
+        return false;
+    }
+    out = it->second;
+    return true;
+}
+
+bool GxStateProcessor::lookup_tlut(uint16_t tmem_offset, LiveTlutDesc& out) const {
+    std::lock_guard lock(mu_);
+    auto it = tlut_slots_.find(tmem_offset);
+    if (it == tlut_slots_.end()) {
         return false;
     }
     out = it->second;

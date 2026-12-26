@@ -27,6 +27,49 @@ inline void decode_rgb565(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b) {
     b = expand_5_to_8(c & 0x1Fu);
 }
 
+inline void decode_rgb5a3(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+    if ((c & 0x8000u) != 0) {
+        r = expand_5_to_8((c >> 10) & 0x1Fu);
+        g = expand_5_to_8((c >> 5) & 0x1Fu);
+        b = expand_5_to_8(c & 0x1Fu);
+        a = 255;
+    } else {
+        a = expand_3_to_8((c >> 12) & 0x7u);
+        r = static_cast<uint8_t>(((c >> 8) & 0xFu) * 0x11u);
+        g = static_cast<uint8_t>(((c >> 4) & 0xFu) * 0x11u);
+        b = static_cast<uint8_t>((c & 0xFu) * 0x11u);
+    }
+}
+
+inline void decode_tlut_entry(std::span<const uint8_t> tlut_bytes,
+                              GxTlutFmt tlut_fmt,
+                              uint32_t index,
+                              uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+    const size_t entry_count = tlut_bytes.size() / 2u;
+    if (entry_count == 0 || index >= entry_count) {
+        r = g = b = a = 0;
+        return;
+    }
+    const size_t off = static_cast<size_t>(index) * 2u;
+    const uint16_t raw = static_cast<uint16_t>((static_cast<uint16_t>(tlut_bytes[off]) << 8) | tlut_bytes[off + 1]);
+    switch (tlut_fmt) {
+    case GxTlutFmt::IA8: {
+        a = static_cast<uint8_t>(raw >> 8);
+        const uint8_t i = static_cast<uint8_t>(raw & 0xFFu);
+        r = g = b = i;
+        break;
+    }
+    case GxTlutFmt::RGB565:
+        decode_rgb565(raw, r, g, b);
+        a = 255;
+        break;
+    case GxTlutFmt::RGB5A3:
+    default:
+        decode_rgb5a3(raw, r, g, b, a);
+        break;
+    }
+}
+
 inline void put_px(std::vector<uint8_t>& out, uint32_t w, uint32_t h,
                    uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x >= w || y >= h) return;
@@ -114,6 +157,10 @@ const char* gx_tex_fmt_name(GxTexFmt fmt) {
     }
 }
 
+bool gx_tex_fmt_is_paletted(GxTexFmt fmt) {
+    return fmt == GxTexFmt::C4 || fmt == GxTexFmt::C8 || fmt == GxTexFmt::C14X2;
+}
+
 size_t gx_texture_mip0_bytes(uint32_t width, uint32_t height, GxTexFmt fmt) {
     if (width == 0 || height == 0) return 0;
     switch (fmt) {
@@ -135,6 +182,24 @@ size_t gx_texture_mip0_bytes(uint32_t width, uint32_t height, GxTexFmt fmt) {
     default:
         return 0;
     }
+}
+
+size_t gx_texture_total_bytes(uint32_t width, uint32_t height, GxTexFmt fmt, uint32_t mip_levels) {
+    if (width == 0 || height == 0 || mip_levels == 0) return 0;
+    size_t total = 0;
+    uint32_t mw = width;
+    uint32_t mh = height;
+    for (uint32_t level = 0; level < mip_levels; ++level) {
+        const size_t level_bytes = gx_texture_mip0_bytes(mw, mh, fmt);
+        if (level_bytes == 0) return 0;
+        total += level_bytes;
+        if (mw == 1u && mh == 1u) {
+            break;
+        }
+        mw = std::max(1u, mw >> 1);
+        mh = std::max(1u, mh >> 1);
+    }
+    return total;
 }
 
 bool decode_gx_texture(std::span<const uint8_t> src,
@@ -329,6 +394,158 @@ bool decode_gx_texture(std::span<const uint8_t> src,
     }
 }
 
+bool decode_gx_texture_paletted(std::span<const uint8_t> src,
+                                uint32_t width,
+                                uint32_t height,
+                                GxTexFmt fmt,
+                                std::span<const uint8_t> tlut_bytes,
+                                GxTlutFmt tlut_fmt,
+                                std::vector<uint8_t>& out_rgba8,
+                                std::string* error_out) {
+    out_rgba8.clear();
+    if (!gx_tex_fmt_is_paletted(fmt)) {
+        return decode_gx_texture(src, width, height, fmt, out_rgba8, error_out);
+    }
+    if (width == 0 || height == 0 || width > 4096 || height > 4096) {
+        if (error_out) *error_out = "Invalid GX texture dimensions.";
+        return false;
+    }
+    if (tlut_bytes.size() < 2u) {
+        if (error_out) *error_out = "Missing or empty TLUT for paletted GX texture.";
+        return false;
+    }
+    const size_t needed = gx_texture_mip0_bytes(width, height, fmt);
+    if (needed == 0 || src.size() < needed) {
+        if (error_out) {
+            *error_out = "Truncated paletted GX texture payload for format " + std::string(gx_tex_fmt_name(fmt)) + ".";
+        }
+        return false;
+    }
+
+    out_rgba8.assign(static_cast<size_t>(width) * height * 4u, 0);
+
+    switch (fmt) {
+    case GxTexFmt::C4: {
+        const uint32_t tw = align_up(width, 8);
+        const uint32_t th = align_up(height, 8);
+        size_t pos = 0;
+        for (uint32_t ty = 0; ty < th; ty += 8) {
+            for (uint32_t tx = 0; tx < tw; tx += 8) {
+                for (uint32_t y = 0; y < 8; ++y) {
+                    for (uint32_t x = 0; x < 8; x += 2) {
+                        const uint8_t byte = src[pos++];
+                        uint8_t r = 0, g = 0, b = 0, a = 0;
+                        decode_tlut_entry(tlut_bytes, tlut_fmt, (byte >> 4) & 0xFu, r, g, b, a);
+                        put_px(out_rgba8, width, height, tx + x, ty + y, r, g, b, a);
+                        decode_tlut_entry(tlut_bytes, tlut_fmt, byte & 0xFu, r, g, b, a);
+                        put_px(out_rgba8, width, height, tx + x + 1, ty + y, r, g, b, a);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    case GxTexFmt::C8: {
+        const uint32_t tw = align_up(width, 8);
+        const uint32_t th = align_up(height, 4);
+        size_t pos = 0;
+        for (uint32_t ty = 0; ty < th; ty += 4) {
+            for (uint32_t tx = 0; tx < tw; tx += 8) {
+                for (uint32_t y = 0; y < 4; ++y) {
+                    for (uint32_t x = 0; x < 8; ++x) {
+                        const uint8_t idx = src[pos++];
+                        uint8_t r = 0, g = 0, b = 0, a = 0;
+                        decode_tlut_entry(tlut_bytes, tlut_fmt, idx, r, g, b, a);
+                        put_px(out_rgba8, width, height, tx + x, ty + y, r, g, b, a);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    case GxTexFmt::C14X2: {
+        const uint32_t tw = align_up(width, 4);
+        const uint32_t th = align_up(height, 4);
+        size_t pos = 0;
+        for (uint32_t ty = 0; ty < th; ty += 4) {
+            for (uint32_t tx = 0; tx < tw; tx += 4) {
+                for (uint32_t y = 0; y < 4; ++y) {
+                    for (uint32_t x = 0; x < 4; ++x) {
+                        const uint16_t idx = static_cast<uint16_t>(
+                            ((static_cast<uint16_t>(src[pos]) << 8) | src[pos + 1]) & 0x3FFFu);
+                        pos += 2;
+                        uint8_t r = 0, g = 0, b = 0, a = 0;
+                        decode_tlut_entry(tlut_bytes, tlut_fmt, idx, r, g, b, a);
+                        put_px(out_rgba8, width, height, tx + x, ty + y, r, g, b, a);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    default:
+        out_rgba8.clear();
+        return false;
+    }
+}
+
+bool decode_gx_texture_mips(std::span<const uint8_t> src,
+                            uint32_t width,
+                            uint32_t height,
+                            GxTexFmt fmt,
+                            uint32_t max_mip_levels,
+                            std::vector<GxDecodedMip>& out_mips,
+                            std::span<const uint8_t> tlut_bytes,
+                            GxTlutFmt tlut_fmt,
+                            std::string* error_out) {
+    out_mips.clear();
+    if (width == 0 || height == 0 || width > 4096 || height > 4096) {
+        if (error_out) *error_out = "Invalid GX texture dimensions.";
+        return false;
+    }
+    const uint32_t levels = std::max(1u, max_mip_levels);
+    const bool paletted = gx_tex_fmt_is_paletted(fmt);
+    size_t offset = 0;
+    uint32_t mw = width;
+    uint32_t mh = height;
+
+    for (uint32_t level = 0; level < levels; ++level) {
+        const size_t level_bytes = gx_texture_mip0_bytes(mw, mh, fmt);
+        if (level_bytes == 0 || offset + level_bytes > src.size()) {
+            if (level == 0) {
+                if (error_out) *error_out = "Truncated GX mip 0 payload.";
+                out_mips.clear();
+                return false;
+            }
+            break;
+        }
+        GxDecodedMip mip{};
+        mip.width = mw;
+        mip.height = mh;
+        const auto slice = src.subspan(offset, level_bytes);
+        const bool ok = paletted
+                            ? decode_gx_texture_paletted(slice, mw, mh, fmt, tlut_bytes, tlut_fmt, mip.rgba8,
+                                                         level == 0 ? error_out : nullptr)
+                            : decode_gx_texture(slice, mw, mh, fmt, mip.rgba8,
+                                                level == 0 ? error_out : nullptr);
+        if (!ok) {
+            if (level == 0) {
+                out_mips.clear();
+                return false;
+            }
+            break;
+        }
+        out_mips.push_back(std::move(mip));
+        offset += level_bytes;
+        if (mw == 1u && mh == 1u) {
+            break;
+        }
+        mw = std::max(1u, mw >> 1);
+        mh = std::max(1u, mh >> 1);
+    }
+    return !out_mips.empty();
+}
+
 void TplArchive::clear() {
     textures_.clear();
     is_nintendo_tpl_ = false;
@@ -427,6 +644,7 @@ bool TplArchive::load_nintendo_tpl(std::span<const uint8_t> data, std::string* e
     textures_.resize(count);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t img_hdr_off = ByteReader::peek_be32(data, tbl_off + static_cast<size_t>(i) * 8u);
+        const uint32_t pal_hdr_off = ByteReader::peek_be32(data, tbl_off + static_cast<size_t>(i) * 8u + 4u);
         if (img_hdr_off == 0 || static_cast<uint64_t>(img_hdr_off) + 36ull > data.size()) {
             continue;
         }
@@ -440,9 +658,24 @@ bool TplArchive::load_nintendo_tpl(std::span<const uint8_t> data, std::string* e
         tex.height = height;
         tex.format = parse_gx_tex_fmt(fmt_raw);
         tex.raw_flags = fmt_raw;
-        if (data_off < data.size() &&
-            decode_gx_texture(data.subspan(data_off), width, height, tex.format, tex.rgba8)) {
-            tex.valid = true;
+        if (data_off < data.size()) {
+            if (gx_tex_fmt_is_paletted(tex.format) && pal_hdr_off != 0 &&
+                static_cast<uint64_t>(pal_hdr_off) + 12ull <= data.size()) {
+                const uint16_t entry_count = ByteReader::peek_be16(data, pal_hdr_off + 0x00);
+                const uint32_t tlut_fmt_raw = ByteReader::peek_be32(data, pal_hdr_off + 0x04);
+                const uint32_t tlut_off = ByteReader::peek_be32(data, pal_hdr_off + 0x08);
+                const size_t tlut_byte_len = static_cast<size_t>(entry_count) * 2u;
+                if (tlut_off < data.size() && tlut_byte_len > 0 &&
+                    static_cast<uint64_t>(tlut_off) + tlut_byte_len <= data.size()) {
+                    const auto tlut_fmt = static_cast<GxTlutFmt>(std::min<uint32_t>(tlut_fmt_raw, 2u));
+                    if (decode_gx_texture_paletted(data.subspan(data_off), width, height, tex.format,
+                                                   data.subspan(tlut_off, tlut_byte_len), tlut_fmt, tex.rgba8)) {
+                        tex.valid = true;
+                    }
+                }
+            } else if (decode_gx_texture(data.subspan(data_off), width, height, tex.format, tex.rgba8)) {
+                tex.valid = true;
+            }
         }
     }
 
