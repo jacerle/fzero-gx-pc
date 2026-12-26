@@ -78,6 +78,7 @@ public:
                     VkFormat color_format,
                     VkFormat depth_format,
                     bool supports_wireframe,
+                    bool supports_logic_op = false,
                     std::string* error_out = nullptr);
     void shutdown();
 
@@ -192,15 +193,18 @@ private:
     bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi);
     void destroy_texture(GpuTexture& tex);
 
-    VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest);
+    VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool mag_nearest, bool min_nearest);
+    VkSampler get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest) {
+        return get_or_create_sampler(wrap_s, wrap_t, nearest, nearest);
+    }
     VkPipeline get_or_create_pipeline(GxCullMode cull,
                                       const GxBlendState& blend,
                                       bool depth_test,
                                       bool depth_write,
                                       GxCompare depth_func,
                                       bool wireframe);
-    VkDescriptorSet allocate_material_descriptor(const std::array<VkImageView, 4>& views,
-                                                 const std::array<VkSampler, 4>& samplers);
+    VkDescriptorSet allocate_material_descriptor(const std::array<VkImageView, 8>& views,
+                                                 const std::array<VkSampler, 8>& samplers);
 
     void populate_live_demo_frame(uint32_t width,
                                   uint32_t height,
@@ -238,6 +242,7 @@ private:
     VkFormat color_format_{VK_FORMAT_R8G8B8A8_UNORM};
     VkFormat depth_format_{VK_FORMAT_D32_SFLOAT};
     bool supports_wireframe_{false};
+    bool supports_logic_op_{false};
     VkDeviceSize min_ubo_align_{256};
 
     VkShaderModule vert_shader_{VK_NULL_HANDLE};
@@ -274,7 +279,8 @@ private:
     };
     struct CachedLiveMaterial {
         VkDescriptorSet set{VK_NULL_HANDLE};
-        std::array<uint64_t, 4> tex_gens{};
+        std::array<uint64_t, 8> tex_gens{};
+        std::array<uint32_t, 8> sampler_keys{};
     };
     std::unordered_map<int32_t, CachedLiveTexture> live_textures_;
     std::unordered_map<uint64_t, CachedLiveMaterial> live_mat_cache_;

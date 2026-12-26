@@ -168,7 +168,7 @@ bool VulkanRenderer::initialize(SDL_Window* window, const AppConfig& config, std
     create_fsr_targets(swapchain_extent_.width, swapchain_extent_.height, nullptr);
     if (!gx_backend_.initialize(physical_device_, device_, graphics_family_, graphics_queue_,
                                 command_pool_, offscreen_format_, offscreen_depth_format_,
-                                supports_wireframe_, error_out)) {
+                                supports_wireframe_, supports_logic_op_, error_out)) {
         return false;
     }
     if (!init_imgui(window, error_out)) {
@@ -307,6 +307,7 @@ bool VulkanRenderer::create_instance_and_device(SDL_Window* window, std::string*
     VkPhysicalDeviceFeatures supported_feats{};
     vkGetPhysicalDeviceFeatures(physical_device_, &supported_feats);
     supports_wireframe_ = (supported_feats.fillModeNonSolid == VK_TRUE);
+    supports_logic_op_ = (supported_feats.logicOp == VK_TRUE);
 
     VkFormatProperties d32_props{};
     vkGetPhysicalDeviceFormatProperties(physical_device_, VK_FORMAT_D32_SFLOAT, &d32_props);
@@ -318,6 +319,7 @@ bool VulkanRenderer::create_instance_and_device(SDL_Window* window, std::string*
 
     VkPhysicalDeviceFeatures enabled_feats{};
     enabled_feats.fillModeNonSolid = supports_wireframe_ ? VK_TRUE : VK_FALSE;
+    enabled_feats.logicOp = supports_logic_op_ ? VK_TRUE : VK_FALSE;
 
     float q_prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};

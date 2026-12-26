@@ -2,10 +2,12 @@
 
 layout(location = 0) in vec3 v_view_normal;
 layout(location = 1) in vec4 v_color;
-layout(location = 2) in vec2 v_uv0;
-layout(location = 3) in vec2 v_uv1;
-layout(location = 4) in float v_view_depth;
-layout(location = 5) in vec3 v_view_pos;
+layout(location = 2) in vec4 v_uv01;
+layout(location = 3) in vec4 v_uv23;
+layout(location = 4) in vec4 v_uv45;
+layout(location = 5) in vec4 v_uv67;
+layout(location = 6) in float v_view_depth;
+layout(location = 7) in vec3 v_view_pos;
 
 layout(location = 0) out vec4 out_color;
 
@@ -38,16 +40,63 @@ layout(set = 0, binding = 1) uniform GxTevUbo {
     uvec4 swap_tables[4];
     uvec4 stage_color[16];    // x: a|(b<<8)|(c<<16)|(d<<24), y: op|(bias<<4)|(scale<<8)|(clamp<<12)|(out_reg<<16), z: tex_map|(tex_coord<<8)|(ras_chan<<16)|(kcolor_sel<<24), w: ras_swap|(tex_swap<<8)
     uvec4 stage_alpha[16];    // x: a|(b<<8)|(c<<16)|(d<<24), y: op|(bias<<4)|(scale<<8)|(clamp<<12)|(out_reg<<16), z: kalpha_sel, w: 0
+    uvec4 ind_counts;         // x: num_ind_stages, y: iref, z: ss0, w: ss1
+    vec4 ind_mtx[6];          // 3 matrices x 2 rows: [m00, m01, m02, scale_factor], [m10, m11, m12, 0]
+    uvec4 stage_ind[4];       // 16 raw 21-bit IND_CMD words packed 4 per uvec4
 } u_tev;
 
-layout(set = 1, binding = 0) uniform sampler2D u_tex[4];
+layout(set = 1, binding = 0) uniform sampler2D u_tex[8];
 
 vec4 sample_tex_slot(uint slot, vec2 uv) {
     if (slot == 0u) return texture(u_tex[0], uv);
     if (slot == 1u) return texture(u_tex[1], uv);
     if (slot == 2u) return texture(u_tex[2], uv);
     if (slot == 3u) return texture(u_tex[3], uv);
+    if (slot == 4u) return texture(u_tex[4], uv);
+    if (slot == 5u) return texture(u_tex[5], uv);
+    if (slot == 6u) return texture(u_tex[6], uv);
+    if (slot == 7u) return texture(u_tex[7], uv);
     return vec4(1.0);
+}
+
+vec2 tex_size_slot(uint slot) {
+    if (slot == 0u) return vec2(textureSize(u_tex[0], 0));
+    if (slot == 1u) return vec2(textureSize(u_tex[1], 0));
+    if (slot == 2u) return vec2(textureSize(u_tex[2], 0));
+    if (slot == 3u) return vec2(textureSize(u_tex[3], 0));
+    if (slot == 4u) return vec2(textureSize(u_tex[4], 0));
+    if (slot == 5u) return vec2(textureSize(u_tex[5], 0));
+    if (slot == 6u) return vec2(textureSize(u_tex[6], 0));
+    if (slot == 7u) return vec2(textureSize(u_tex[7], 0));
+    return vec2(1.0);
+}
+
+uint get_stage_ind_cmd(uint s) {
+    uvec4 v = u_tev.stage_ind[s >> 2];
+    uint lane = s & 3u;
+    if (lane == 0u) return v.x;
+    if (lane == 1u) return v.y;
+    if (lane == 2u) return v.z;
+    return v.w;
+}
+
+float apply_ind_wrap(float coord_px, uint wrap_mode) {
+    if (wrap_mode == 0u) return coord_px;
+    if (wrap_mode == 6u) return 0.0;
+    float period = float(256u >> (wrap_mode - 1u));
+    return mod(coord_px, period);
+}
+
+vec2 pick_uv(uint coord) {
+    if (coord == 0u) return v_uv01.xy;
+    if (coord == 1u) return v_uv01.zw;
+    if (coord == 2u) return v_uv23.xy;
+    if (coord == 3u) return v_uv23.zw;
+    if (coord == 4u) return v_uv45.xy;
+    if (coord == 5u) return v_uv45.zw;
+    if (coord == 6u) return v_uv67.xy;
+    if (coord == 7u) return v_uv67.zw;
+    return v_uv01.xy;
 }
 
 vec4 apply_swap(vec4 c, uvec4 sw) {
@@ -211,8 +260,8 @@ vec4 eval_gx_channel(uint ch, vec3 n, vec3 view_pos, bool vtx_has_color, bool vi
 
 void main() {
     if ((u_cam.draw_flags.w & 1u) != 0u) {
-        vec4 t0 = texture(u_tex[0], v_uv0);
-        vec2 cb = floor(v_uv0 * 16.0);
+        vec4 t0 = texture(u_tex[0], v_uv01.xy);
+        vec2 cb = floor(v_uv01.xy * 16.0);
         float chk = mod(cb.x + cb.y, 2.0) * 0.14 + 0.14;
         out_color = vec4(mix(vec3(chk), t0.rgb, t0.a), 1.0);
         return;
@@ -267,6 +316,22 @@ void main() {
         u_tev.tev_regs[3]
     );
 
+    // Sample up to 4 indirect texture stages (GameCube GX indirect texturing)
+    uint num_ind = min(u_tev.ind_counts.x, 4u);
+    vec3 ind_samples[4];
+    for (uint i = 0u; i < num_ind; ++i) {
+        uint imap = (u_tev.ind_counts.y >> (i * 6u)) & 7u;
+        uint icoord = (u_tev.ind_counts.y >> (i * 6u + 3u)) & 7u;
+        uint ss = (i < 2u) ? (u_tev.ind_counts.z >> ((i & 1u) * 8u)) : (u_tev.ind_counts.w >> ((i & 1u) * 8u));
+        uint scale_s = ss & 0xFu;
+        uint scale_t = (ss >> 4) & 0xFu;
+        vec2 iuv = pick_uv(icoord) * vec2(exp2(-float(scale_s)), exp2(-float(scale_t)));
+        vec4 itex = enable_tex ? sample_tex_slot(imap, iuv) : vec4(0.0);
+        // GameCube indirect lookup reads (S, T, U) from (A, B, G) in [0..255]
+        ind_samples[i] = floor(vec3(itex.a, itex.b, itex.g) * 255.0 + 0.5);
+    }
+
+    vec2 prev_ind_px = vec2(0.0);
     uint num_stages = clamp(u_tev.counts_and_alpha.x, 1u, 16u);
     for (uint s = 0u; s < num_stages; ++s) {
         uvec4 sc = u_tev.stage_color[s];
@@ -281,8 +346,55 @@ void main() {
         vec4 ras_raw = (ras_chan == 0u) ? ras0 : ((ras_chan == 1u) ? ras1 : vec4(0.0));
         vec4 ras = apply_swap(ras_raw, u_tev.swap_tables[ras_sw]);
         vec4 tex = vec4(1.0);
-        if (enable_tex && tex_map < 4u) {
-            vec2 uv = (tex_coord == 1u) ? v_uv1 : v_uv0;
+        if (enable_tex && tex_map < 8u) {
+            vec2 uv = pick_uv(tex_coord);
+            uint icmd = get_stage_ind_cmd(s);
+            if (num_ind > 0u && icmd != 0u) {
+                uint ind_stage = icmd & 3u;
+                uint ind_fmt = (icmd >> 2) & 3u;
+                uint ind_bias = (icmd >> 4) & 7u;
+                uint ind_mtx_sel = (icmd >> 9) & 0xFu;
+                uint wrap_s = (icmd >> 13) & 7u;
+                uint wrap_t = (icmd >> 16) & 7u;
+                bool add_prev = ((icmd >> 20) & 1u) != 0u;
+
+                vec2 tsize = max(tex_size_slot(tex_map), vec2(1.0));
+                vec2 base_px = uv * tsize;
+                base_px.x = apply_ind_wrap(base_px.x, wrap_s);
+                base_px.y = apply_ind_wrap(base_px.y, wrap_t);
+
+                vec2 off_px = vec2(0.0);
+                if (ind_stage < num_ind && ind_mtx_sel != 0u) {
+                    vec3 stu = ind_samples[ind_stage];
+                    if (ind_fmt == 1u) stu = floor(stu / 8.0);
+                    else if (ind_fmt == 2u) stu = floor(stu / 16.0);
+                    else if (ind_fmt == 3u) stu = floor(stu / 32.0);
+                    float bias_v = (ind_fmt == 0u) ? -128.0 : 1.0;
+                    if ((ind_bias & 1u) != 0u) stu.x += bias_v;
+                    if ((ind_bias & 2u) != 0u) stu.y += bias_v;
+                    if ((ind_bias & 4u) != 0u) stu.z += bias_v;
+
+                    uint mtx_type = (ind_mtx_sel >> 2) & 3u;
+                    uint mtx_idx = (ind_mtx_sel & 3u) - 1u;
+                    if (mtx_idx < 3u) {
+                        vec4 r0 = u_tev.ind_mtx[mtx_idx * 2u];
+                        vec4 r1 = u_tev.ind_mtx[mtx_idx * 2u + 1u];
+                        float scale_f = r0.w; // 0.5 * 2^scale_exp
+                        if (mtx_type == 0u) {
+                            off_px = vec2(dot(r0.xyz, stu), dot(r1.xyz, stu)) * scale_f;
+                        } else if (mtx_type == 1u) {
+                            off_px = base_px * (stu.x / 256.0) * (scale_f * 2.0);
+                        } else if (mtx_type == 2u) {
+                            off_px = base_px * (stu.y / 256.0) * (scale_f * 2.0);
+                        }
+                    }
+                }
+                if (add_prev) {
+                    off_px += prev_ind_px;
+                }
+                prev_ind_px = off_px;
+                uv = (base_px + off_px) / tsize;
+            }
             tex = apply_swap(sample_tex_slot(tex_map, uv), u_tev.swap_tables[tex_sw]);
         }
 

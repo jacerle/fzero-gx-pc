@@ -114,12 +114,11 @@ bool read_gx_vertex(ByteReader& br, uint32_t mask, bool vtxfmt1, GxVertex& out) 
             u = br.read_f32_be();
             v = br.read_f32_be();
         }
-        if (a == kAttrTex0) {
-            out.uv0[0] = u;
-            out.uv0[1] = v;
-        } else if (a == kAttrTex0 + 1) {
-            out.uv1[0] = u;
-            out.uv1[1] = v;
+        float* uv_dst[8] = {out.uv0, out.uv1, out.uv2, out.uv3, out.uv4, out.uv5, out.uv6, out.uv7};
+        const uint32_t tidx = a - kAttrTex0;
+        if (tidx < 8u) {
+            uv_dst[tidx][0] = u;
+            uv_dst[tidx][1] = v;
         }
     }
 

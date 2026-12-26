@@ -2179,6 +2179,252 @@ void test_perf_logger(const std::filesystem::path& tmp) {
     assert(std::abs(loaded.perf_spike_threshold_ms - 18.5f) < 0.001f);
 }
 
+void test_gx_tex_samplers_and_8_texmaps() {
+    auto& gx = fzgx::global_gx_state();
+    gx.reset_state();
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+
+    auto push_bp = [&](uint32_t reg) {
+        gx.write_fifo_u8(0x61u);
+        gx.write_fifo_be32(reg);
+    };
+    auto push_cp = [&](uint8_t reg, uint32_t val) {
+        gx.write_fifo_u8(0x08u);
+        gx.write_fifo_u8(reg);
+        gx.write_fifo_be32(val);
+    };
+    auto push_xf = [&](uint16_t addr, uint32_t val) {
+        gx.write_fifo_u8(0x10u);
+        gx.write_fifo_be16(0u);
+        gx.write_fifo_be16(addr);
+        gx.write_fifo_be32(val);
+    };
+
+    // 1. Decode SETMODE0 / SETMODE1 / SETIMAGE3 on texmaps 0..7 (both 0x80..0x97 and 0xA0..0xB7).
+    // Map 0: Clamp S, Mirror T, mag=NEAR (0), min=LIN_MIP_LIN (6), lod_bias=-1.5 (-48), max_aniso=2 (4x)
+    const uint32_t mode0_m0 = (0x80u << 24) | 0u | (2u << 2) | (0u << 4) | (6u << 5) |
+                              ((static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(-48)))) << 9) |
+                              (2u << 19);
+    const uint32_t mode1_m0 = (0x84u << 24) | 16u | (64u << 8); // min_lod=1.0, max_lod=4.0
+    const uint32_t img3_m0  = (0x94u << 24) | 42u;
+    push_bp(mode0_m0);
+    push_bp(mode1_m0);
+    push_bp(img3_m0);
+
+    // Map 5 (0xA1 / 0xA5 / 0xB5): Repeat S, Clamp T, mag=LINEAR (1), min=NEAR_MIP_NEAR (1), lod_bias=+0.5 (+16)
+    const uint32_t mode0_m5 = (0xA1u << 24) | 1u | (0u << 2) | (1u << 4) | (1u << 5) | (16u << 9);
+    const uint32_t mode1_m5 = (0xA5u << 24) | 8u | (32u << 8); // min_lod=0.5, max_lod=2.0
+    const uint32_t img3_m5  = (0xB5u << 24) | 77u;
+    push_bp(mode0_m5);
+    push_bp(mode1_m5);
+    push_bp(img3_m5);
+
+    // Map 7 (0xA3 / 0xB7): Mirror S, Repeat T, mag=NEAR (0), min=NEAR (0)
+    const uint32_t mode0_m7 = (0xA3u << 24) | 2u | (1u << 2) | (0u << 4) | (0u << 5);
+    const uint32_t img3_m7  = (0xB7u << 24) | 99u;
+    push_bp(mode0_m7);
+    push_bp(img3_m7);
+
+    gx.flush_fifo_commands();
+    const auto st = gx.decoded_state();
+    assert(st.bound_tex[0] == 42);
+    assert(st.bound_tex[5] == 77);
+    assert(st.bound_tex[7] == 99);
+
+    assert(st.tex_samplers[0].has_mode0);
+    assert(st.tex_samplers[0].wrap_s == fzgx::GxWrapMode::Clamp);
+    assert(st.tex_samplers[0].wrap_t == fzgx::GxWrapMode::Mirror);
+    assert(st.tex_samplers[0].mag_nearest == true);
+    assert(st.tex_samplers[0].min_nearest == false);
+    assert(st.tex_samplers[0].mip_mode == 2u);
+    assert(st.tex_samplers[0].max_aniso == 2u);
+    assert(std::fabs(st.tex_samplers[0].lod_bias - (-1.5f)) < 1e-4f);
+    assert(std::fabs(st.tex_samplers[0].min_lod - 1.0f) < 1e-4f);
+    assert(std::fabs(st.tex_samplers[0].max_lod - 4.0f) < 1e-4f);
+
+    assert(st.tex_samplers[5].has_mode0);
+    assert(st.tex_samplers[5].wrap_s == fzgx::GxWrapMode::Repeat);
+    assert(st.tex_samplers[5].wrap_t == fzgx::GxWrapMode::Clamp);
+    assert(st.tex_samplers[5].mag_nearest == false);
+    assert(st.tex_samplers[5].min_nearest == true);
+    assert(st.tex_samplers[5].mip_mode == 1u);
+    assert(std::fabs(st.tex_samplers[5].lod_bias - 0.5f) < 1e-4f);
+    assert(std::fabs(st.tex_samplers[5].min_lod - 0.5f) < 1e-4f);
+    assert(std::fabs(st.tex_samplers[5].max_lod - 2.0f) < 1e-4f);
+
+    assert(st.tex_samplers[7].wrap_s == fzgx::GxWrapMode::Mirror);
+    assert(st.tex_samplers[7].wrap_t == fzgx::GxWrapMode::Repeat);
+    assert(st.tex_samplers[7].mag_nearest == true);
+    assert(st.tex_samplers[7].min_nearest == true);
+
+    // 2. Submit a triangle with all 8 direct float texture coordinates (TEX0..TEX7)
+    // and verify uv0..uv7 are populated, plus verify draw coalescing splits when sampler changes.
+    push_cp(0x50u, 1u << 9); // VCD_LO: POS direct
+    // VCD_HI: TEX0..TEX7 direct (2 bits each = 0b01 repeated 8 times = 0x5555)
+    push_cp(0x60u, 0x5555u);
+    // VAT0: POS F32 XYZ (cnt=1, type=4), TEX0..7 F32 ST (cnt=1, type=4)
+    push_cp(0x70u, 1u | (4u << 1) | (1u << 21) | (4u << 22)); // POS + TEX0
+    push_cp(0x80u, (1u << 0) | (4u << 1) | (1u << 9) | (4u << 10) |
+                   (1u << 18) | (4u << 19) | (1u << 27) | (4u << 28)); // TEX1..TEX4
+    push_cp(0x90u, (1u << 5) | (4u << 6) | (1u << 14) | (4u << 15) |
+                   (1u << 23) | (4u << 24)); // TEX5..TEX7
+    push_xf(0x103Fu, 8u); // NUMTEXGENS = 8
+    for (uint32_t t = 0; t < 8u; ++t) {
+        // TEXGEN t: regular mtx, sourcerow = GX_TG_TEX0 + t (5 + t), identity mtx 60
+        push_xf(static_cast<uint16_t>(0x1040u + t), (5u + t) << 7);
+    }
+
+    auto emit_tri = [&](float base_u) {
+        gx.write_fifo_u8(0x90u); // GX_TRIANGLES, vtxfmt 0
+        gx.write_fifo_be16(3u);
+        for (int v = 0; v < 3; ++v) {
+            gx.write_fifo_f32(static_cast<float>(v));
+            gx.write_fifo_f32(0.0f);
+            gx.write_fifo_f32(-1.0f);
+            for (int t = 0; t < 8; ++t) {
+                gx.write_fifo_f32(base_u + static_cast<float>(t) * 0.1f);
+                gx.write_fifo_f32(static_cast<float>(t) * 0.2f);
+            }
+        }
+    };
+
+    emit_tri(0.05f);
+    // Change map 0 wrap_s from Clamp to Repeat -> must split draw (no coalescing across sampler change)
+    push_bp((0x80u << 24) | 1u | (2u << 2) | (0u << 4) | (6u << 5));
+    emit_tri(0.05f);
+    gx.end_frame();
+
+    const auto& fr = gx.completed_frame();
+    assert(fr.items.size() == 2u);
+    assert(fr.items[0].draw.tex_samplers[0].wrap_s == fzgx::GxWrapMode::Clamp);
+    assert(fr.items[1].draw.tex_samplers[0].wrap_s == fzgx::GxWrapMode::Repeat);
+    assert(fr.vertices.size() == 6u);
+    assert(std::fabs(fr.vertices[0].uv0[0] - 0.05f) < 1e-4f);
+    assert(std::fabs(fr.vertices[0].uv2[0] - 0.25f) < 1e-4f);
+    assert(std::fabs(fr.vertices[0].uv2[1] - 0.40f) < 1e-4f);
+    assert(std::fabs(fr.vertices[0].uv5[0] - 0.55f) < 1e-4f);
+    assert(std::fabs(fr.vertices[0].uv7[0] - 0.75f) < 1e-4f);
+    assert(std::fabs(fr.vertices[0].uv7[1] - 1.40f) < 1e-4f);
+
+    // 3. CPU TEV evaluator sampling texmap 5 and texmap 7
+    fzgx::GxTevConfig tev = fzgx::make_default_tev_config(true, false);
+    tev.num_stages = 2;
+    tev.stages[0].tex_map = 5;
+    tev.stages[0].color_in = {
+        static_cast<uint8_t>(fzgx::GxTevColorArg::Zero),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::Zero),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::Zero),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::TexC),
+    };
+    tev.stages[1].tex_map = 7;
+    tev.stages[1].color_in = {
+        static_cast<uint8_t>(fzgx::GxTevColorArg::Zero),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::CPrev),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::TexC),
+        static_cast<uint8_t>(fzgx::GxTevColorArg::Zero),
+    };
+    std::array<std::array<float, 4>, 8> tex8{};
+    tex8.fill({1.0f, 1.0f, 1.0f, 1.0f});
+    tex8[5] = {0.8f, 0.4f, 0.2f, 1.0f};
+    tex8[7] = {0.5f, 0.5f, 1.0f, 1.0f};
+    std::array<float, 4> out{};
+    assert(fzgx::evaluate_tev_cpu_8(tev, {1.0f, 1.0f, 1.0f, 1.0f}, tex8, out));
+    assert(std::fabs(out[0] - 0.4f) < 1e-4f);
+    assert(std::fabs(out[1] - 0.2f) < 1e-4f);
+    assert(std::fabs(out[2] - 0.2f) < 1e-4f);
+
+    gx.reset_state();
+}
+
+void test_gx_indirect_nrm_mtx_and_logic_op() {
+    auto& gx = fzgx::global_gx_state();
+    gx.reset_state();
+    gx.begin_frame(640, 480, 4.0f / 3.0f, false);
+
+    auto push_bp = [&](uint32_t reg) {
+        gx.write_fifo_u8(0x61u);
+        gx.write_fifo_be32(reg);
+    };
+    auto push_xf_f32 = [&](uint16_t addr, float v) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        gx.write_fifo_u8(0x10u);
+        gx.write_fifo_be16(0u);
+        gx.write_fifo_be16(addr);
+        gx.write_fifo_be32(bits);
+    };
+
+    // 1. Separate inverse-transpose normal matrix (XF 0x0400..0x0408 for slot 0)
+    const float nrm0[9] = {
+        0.5f, 0.0f, 0.0f,
+        0.0f, 2.0f, 0.0f,
+        0.0f, 0.0f, 1.0f,
+    };
+    for (uint32_t i = 0; i < 9u; ++i) {
+        push_xf_f32(static_cast<uint16_t>(0x0400u + i), nrm0[i]);
+    }
+
+    // 2. Indirect texturing BP registers (matching avmaterial.c refraction setup)
+    // GENMODE: 2 TEV stages (1 << 10), 1 indirect stage (1 << 16)
+    push_bp((0x00u << 24) | (1u << 10) | (1u << 16));
+    // IND_MTX0: offset[0][2] = -0.25 (-256), offset[1][1] = +0.25 (+256), scale_exp = 1 (raw = 18 = 0b010010)
+    const uint32_t raw_exp = 18u;
+    const uint32_t m0a = (0x06u << 24) | ((raw_exp & 3u) << 22);
+    const uint32_t m0b = (0x07u << 24) | ((256u & 0x7FFu) << 11) | (((raw_exp >> 2) & 3u) << 22);
+    const uint32_t m0c = (0x08u << 24) | (static_cast<uint32_t>(-256) & 0x7FFu) | (((raw_exp >> 4) & 3u) << 22);
+    push_bp(m0a);
+    push_bp(m0b);
+    push_bp(m0c);
+    // RAS1_SS0: ind stage 0 scale_s=2 (1/4), scale_t=1 (1/2)
+    push_bp((0x25u << 24) | 2u | (1u << 4));
+    // RAS1_IREF: ind stage 0 -> map=2, coord=3
+    push_bp((0x27u << 24) | 2u | (3u << 3));
+    // IND_CMD1 (TEV stage 1): ind_stage=0, fmt=GX_ITF_8(0), bias=GX_ITB_STU(7), mtx=GX_ITM_0(1)
+    const uint32_t ind_cmd1 = (0x11u << 24) | 0u | (0u << 2) | (7u << 4) | (1u << 9);
+    push_bp(ind_cmd1);
+
+    // 3. GX_BM_LOGIC with GX_LO_INV (10), GXSetZCompLoc(FALSE), GXSetLineWidth/PointSize
+    push_bp((0x41u << 24) | (1u << 1) | (1u << 3) | (1u << 4) | (10u << 12));
+    push_bp((0x43u << 24) | 0u); // z_comp_loc = false
+    push_bp((0x22u << 24) | 12u | (18u << 8)); // line_width=12 (2px), point_size=18 (3px)
+
+    gx.flush_fifo_commands();
+    const auto st = gx.decoded_state();
+    assert(st.has_current_nrm_mtx);
+    assert(std::fabs(st.current_nrm_mtx[0] - 0.5f) < 1e-5f);
+    assert(std::fabs(st.current_nrm_mtx[4] - 2.0f) < 1e-5f);
+    assert(st.tev.num_ind_stages == 1u);
+    assert(std::fabs(st.tev.ind_mtx[0][2] - (-0.25f)) < 1e-4f);
+    assert(std::fabs(st.tev.ind_mtx[0][4] - 0.25f) < 1e-4f);
+    assert(st.tev.ind_scale_exp[0] == 1);
+    assert(st.tev.ind_ss0 == (2u | (1u << 4)));
+    assert(st.tev.ind_iref == (2u | (3u << 3)));
+    assert(st.tev.stages[1].ind_cmd == (ind_cmd1 & 0x1FFFFFu));
+    assert(st.blend_state.logic_enable == true);
+    assert(st.blend_state.blend_enable == false);
+    assert(st.blend_state.logic_op == 10u);
+    assert(st.z_comp_loc == false);
+    assert(st.line_width == 12u);
+    assert(st.point_size == 18u);
+
+    // Emit a draw and verify normal_mat uses the separate normal matrix (column-major)
+    gx.begin_primitive(0x90u, true, false);
+    gx.push_vertex({{0, 0, -1}, {0, 1, 0}, {1, 1, 1, 1}, {0, 0}, {}, {}, {}, {}, {}, {}, {}});
+    gx.push_vertex({{1, 0, -1}, {0, 1, 0}, {1, 1, 1, 1}, {1, 0}, {}, {}, {}, {}, {}, {}, {}});
+    gx.push_vertex({{0, 1, -1}, {0, 1, 0}, {1, 1, 1, 1}, {0, 1}, {}, {}, {}, {}, {}, {}, {}});
+    gx.end_primitive();
+    gx.end_frame();
+
+    const auto& fr = gx.completed_frame();
+    assert(fr.items.size() == 1u);
+    assert(std::fabs(fr.items[0].draw.normal_mat[0] - 0.5f) < 1e-5f);
+    assert(std::fabs(fr.items[0].draw.normal_mat[5] - 2.0f) < 1e-5f);
+    assert(fr.items[0].draw.blend_state.logic_enable == true);
+    assert(fr.items[0].draw.blend_state.logic_op == 10u);
+
+    gx.reset_state();
+}
+
 } // namespace
 
 int main() {
@@ -2211,6 +2457,8 @@ int main() {
     test_gx_initial_clear_and_pnmtxidx();
     test_gx_texmtx_texgen_and_draw_coalescing();
     test_gx_xf_lighting();
+    test_gx_tex_samplers_and_8_texmaps();
+    test_gx_indirect_nrm_mtx_and_logic_op();
     test_perf_logger(tmp);
     test_gma_multilayer_tev_generation();
     test_phase6_audio_fmv_horplus_interpolation();

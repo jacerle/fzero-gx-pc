@@ -15,7 +15,7 @@ namespace {
 
 constexpr uint32_t kMaxMaterialDescriptors = 2048;
 constexpr uint32_t kMaxLiveMaterialDescriptors = 16384;
-constexpr VkDeviceSize kDynVboBytes = 16u * 1024u * 1024u;
+constexpr VkDeviceSize kDynVboBytes = 32u * 1024u * 1024u;
 constexpr VkDeviceSize kDynIboBytes = 4u * 1024u * 1024u;
 
 struct alignas(16) GxLightGpu {
@@ -49,8 +49,11 @@ struct alignas(16) GxTevUboGpu {
     uint32_t swap_tables[4][4];
     uint32_t stage_color[16][4];
     uint32_t stage_alpha[16][4];
+    uint32_t ind_counts[4]; // x: num_ind_stages, y: iref, z: ss0, w: ss1
+    float ind_mtx[6][4];    // 3 matrices x 2 rows: [m00, m01, m02, scale_factor], [m10, m11, m12, 0]
+    uint32_t stage_ind[4][4];
 };
-static_assert(sizeof(GxTevUboGpu) == 752);
+static_assert(sizeof(GxTevUboGpu) == 928);
 
 VkDeviceSize align_up_dev(VkDeviceSize v, VkDeviceSize align) {
     if (align <= 1) return v;
@@ -117,6 +120,23 @@ void pack_tev_ubo(const GxTevConfig& cfg,
                                 ((static_cast<uint32_t>(st.alpha_out_reg) & 3u) << 16);
         out.stage_alpha[s][2] = static_cast<uint32_t>(st.kalpha_sel);
         out.stage_alpha[s][3] = 0;
+        out.stage_ind[s >> 2][s & 3u] = st.ind_cmd;
+    }
+
+    out.ind_counts[0] = std::min<uint32_t>(cfg.num_ind_stages, 4u);
+    out.ind_counts[1] = cfg.ind_iref;
+    out.ind_counts[2] = cfg.ind_ss0;
+    out.ind_counts[3] = cfg.ind_ss1;
+    for (size_t m = 0; m < 3; ++m) {
+        const float scale_f = 0.5f * std::ldexp(1.0f, static_cast<int>(cfg.ind_scale_exp[m]));
+        out.ind_mtx[m * 2u][0] = cfg.ind_mtx[m][0];
+        out.ind_mtx[m * 2u][1] = cfg.ind_mtx[m][1];
+        out.ind_mtx[m * 2u][2] = cfg.ind_mtx[m][2];
+        out.ind_mtx[m * 2u][3] = scale_f;
+        out.ind_mtx[m * 2u + 1u][0] = cfg.ind_mtx[m][3];
+        out.ind_mtx[m * 2u + 1u][1] = cfg.ind_mtx[m][4];
+        out.ind_mtx[m * 2u + 1u][2] = cfg.ind_mtx[m][5];
+        out.ind_mtx[m * 2u + 1u][3] = 0.0f;
     }
 }
 
@@ -267,13 +287,16 @@ uint32_t make_pipeline_key(GxCullMode cull,
            ((static_cast<uint32_t>(blend.dst_factor) & 0x7u) << 13) |
            ((blend.color_update ? 1u : 0u) << 16) |
            ((blend.alpha_update ? 1u : 0u) << 17) |
-           ((dst_alpha_mode & 0x3u) << 18);
+           ((dst_alpha_mode & 0x3u) << 18) |
+           ((blend.logic_enable ? 1u : 0u) << 20) |
+           ((static_cast<uint32_t>(blend.logic_op) & 0xFu) << 21);
 }
 
-uint32_t make_sampler_key(GxWrapMode ws, GxWrapMode wt, bool nearest) {
+uint32_t make_sampler_key(GxWrapMode ws, GxWrapMode wt, bool mag_nearest, bool min_nearest) {
     return (static_cast<uint32_t>(ws) & 0x3u) |
            ((static_cast<uint32_t>(wt) & 0x3u) << 2) |
-           ((nearest ? 1u : 0u) << 4);
+           ((mag_nearest ? 1u : 0u) << 4) |
+           ((min_nearest ? 1u : 0u) << 5);
 }
 
 void cmd_image_barrier(VkCommandBuffer cmd,
@@ -612,16 +635,19 @@ void GxVulkanBackend::destroy_texture(GpuTexture& tex) {
     tex.valid = false;
 }
 
-VkSampler GxVulkanBackend::get_or_create_sampler(GxWrapMode wrap_s, GxWrapMode wrap_t, bool nearest) {
-    const uint32_t key = make_sampler_key(wrap_s, wrap_t, nearest);
+VkSampler GxVulkanBackend::get_or_create_sampler(GxWrapMode wrap_s,
+                                                 GxWrapMode wrap_t,
+                                                 bool mag_nearest,
+                                                 bool min_nearest) {
+    const uint32_t key = make_sampler_key(wrap_s, wrap_t, mag_nearest, min_nearest);
     auto it = sampler_cache_.find(key);
     if (it != sampler_cache_.end()) {
         return it->second;
     }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sci.magFilter = nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    sci.minFilter = nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    sci.magFilter = mag_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    sci.minFilter = min_nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     sci.addressModeU = to_vk_address_mode(wrap_s);
     sci.addressModeV = to_vk_address_mode(wrap_t);
@@ -662,12 +688,19 @@ VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
     vbind.stride = sizeof(GxVertex);
     vbind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    std::array<VkVertexInputAttributeDescription, 5> vattrs{};
+    static_assert(sizeof(GxVertex) == 104, "GxVertex layout must match gx_3d.vert attribute bindings");
+    static_assert(offsetof(GxVertex, uv1) == offsetof(GxVertex, uv0) + 8);
+    static_assert(offsetof(GxVertex, uv3) == offsetof(GxVertex, uv2) + 8);
+    static_assert(offsetof(GxVertex, uv5) == offsetof(GxVertex, uv4) + 8);
+    static_assert(offsetof(GxVertex, uv7) == offsetof(GxVertex, uv6) + 8);
+    std::array<VkVertexInputAttributeDescription, 7> vattrs{};
     vattrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, pos))};
     vattrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, normal))};
     vattrs[2] = {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, color))};
-    vattrs[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv0))};
-    vattrs[4] = {4, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv1))};
+    vattrs[3] = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv0))};
+    vattrs[4] = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv2))};
+    vattrs[5] = {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv4))};
+    vattrs[6] = {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(GxVertex, uv6))};
 
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
@@ -740,6 +773,21 @@ VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
     }
 
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    if (blend.logic_enable) {
+        if (supports_logic_op_) {
+            cba.blendEnable = VK_FALSE;
+            cb.logicOpEnable = VK_TRUE;
+            cb.logicOp = static_cast<VkLogicOp>(blend.logic_op & 0xFu);
+        } else if (blend.logic_op == 0xAu) { // GX_LO_INV fallback without logicOp feature
+            cba.blendEnable = VK_TRUE;
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
+    }
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
 
@@ -779,8 +827,8 @@ VkPipeline GxVulkanBackend::get_or_create_pipeline(GxCullMode cull,
     return pipe;
 }
 
-VkDescriptorSet GxVulkanBackend::allocate_material_descriptor(const std::array<VkImageView, 4>& views,
-                                                              const std::array<VkSampler, 4>& samplers) {
+VkDescriptorSet GxVulkanBackend::allocate_material_descriptor(const std::array<VkImageView, 8>& views,
+                                                              const std::array<VkSampler, 8>& samplers) {
     VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dsai.descriptorPool = mat_desc_pool_;
     dsai.descriptorSetCount = 1;
@@ -790,8 +838,8 @@ VkDescriptorSet GxVulkanBackend::allocate_material_descriptor(const std::array<V
         return VK_NULL_HANDLE;
     }
 
-    VkDescriptorImageInfo imgs[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
+    VkDescriptorImageInfo imgs[8]{};
+    for (uint32_t i = 0; i < 8; ++i) {
         imgs[i].sampler = samplers[i];
         imgs[i].imageView = views[i];
         imgs[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -800,7 +848,7 @@ VkDescriptorSet GxVulkanBackend::allocate_material_descriptor(const std::array<V
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = set;
     write.dstBinding = 0;
-    write.descriptorCount = 4;
+    write.descriptorCount = 8;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     write.pImageInfo = imgs;
     vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
@@ -815,6 +863,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
                                  VkFormat color_format,
                                  VkFormat depth_format,
                                  bool supports_wireframe,
+                                 bool supports_logic_op,
                                  std::string* error_out) {
     physical_device_ = phys;
     device_ = device;
@@ -824,6 +873,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
     color_format_ = color_format;
     depth_format_ = depth_format;
     supports_wireframe_ = supports_wireframe;
+    supports_logic_op_ = supports_logic_op;
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(phys, &props);
@@ -852,9 +902,9 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
         return false;
     }
 
-    // Set 1: 4 texture slots (u_tex[4])
+    // Set 1: 8 texture slots (u_tex[8])
     VkDescriptorSetLayoutBinding mat_b{};
-    mat_b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    mat_b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo mat_dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     mat_dsl.bindingCount = 1;
     mat_dsl.pBindings = &mat_b;
@@ -914,7 +964,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
     }
 
     // Material descriptor pools (static scene + live per-EFB/texture cache)
-    VkDescriptorPoolSize mat_ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxMaterialDescriptors * 4};
+    VkDescriptorPoolSize mat_ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxMaterialDescriptors * 8};
     VkDescriptorPoolCreateInfo mat_dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     mat_dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     mat_dp.maxSets = kMaxMaterialDescriptors;
@@ -922,7 +972,7 @@ bool GxVulkanBackend::initialize(VkPhysicalDevice phys,
     mat_dp.pPoolSizes = &mat_ps;
     vkCreateDescriptorPool(device_, &mat_dp, nullptr, &mat_desc_pool_);
 
-    VkDescriptorPoolSize lmat_ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxLiveMaterialDescriptors * 4};
+    VkDescriptorPoolSize lmat_ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxLiveMaterialDescriptors * 8};
     VkDescriptorPoolCreateInfo lmat_dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     lmat_dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     lmat_dp.maxSets = kMaxLiveMaterialDescriptors;
@@ -1169,10 +1219,10 @@ bool GxVulkanBackend::upload_gma_scene(const GmaArchive& gma,
                 dst_sm.has_vertex_color = src_sm.has_vertex_color;
                 dst_sm.blend_mode = src_sm.blend_mode;
 
-                std::array<VkImageView, 4> views{
-                    white_fallback_.view, white_fallback_.view, white_fallback_.view, white_fallback_.view};
-                std::array<VkSampler, 4> smps{
-                    default_smp, default_smp, default_smp, default_smp};
+                std::array<VkImageView, 8> views{};
+                views.fill(white_fallback_.view);
+                std::array<VkSampler, 8> smps{};
+                smps.fill(default_smp);
 
                 if (src_sm.primary_tpl_index >= 0 &&
                     static_cast<size_t>(src_sm.primary_tpl_index) < scene_textures_.size() &&
@@ -1289,9 +1339,12 @@ bool GxVulkanBackend::upload_tpl_preview(const TplArchive& tpl,
     sm.unlit = true;
 
     VkSampler smp = get_or_create_sampler(GxWrapMode::Clamp, GxWrapMode::Clamp, true);
-    sm.mat_desc_set = allocate_material_descriptor(
-        {gt.view, white_fallback_.view, white_fallback_.view, white_fallback_.view},
-        {smp, smp, smp, smp});
+    std::array<VkImageView, 8> views{};
+    views.fill(white_fallback_.view);
+    views[0] = gt.view;
+    std::array<VkSampler, 8> smps{};
+    smps.fill(smp);
+    sm.mat_desc_set = allocate_material_descriptor(views, smps);
     gm.submeshes.push_back(std::move(sm));
     scene_models_.push_back(std::move(gm));
 
@@ -1571,9 +1624,6 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
     bool pass_open = false;
     begin_pass(true, true, bg_clr);
     pass_open = true;
-
-    VkSampler default_smp = get_or_create_sampler(GxWrapMode::Repeat, GxWrapMode::Repeat, false);
-    VkSampler clamp_smp = get_or_create_sampler(GxWrapMode::Clamp, GxWrapMode::Clamp, false);
     const float efb_scale_x = static_cast<float>(width) / static_cast<float>(std::max(1u, frame.efb_width));
     const float efb_scale_y = static_cast<float>(height) / static_cast<float>(std::max(1u, frame.efb_height));
     uint32_t draw_idx = 0;
@@ -1711,12 +1761,25 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
             std::memcpy(static_cast<uint8_t*>(tev_ubos_[fi].mapped) + tev_off, &tev, sizeof(tev));
         }
 
-        // Resolve texture bindings for this draw
+        // Resolve texture bindings & per-texture wrap/filter samplers for this draw
         uint64_t mat_key = 14695981039346656037ull;
-        std::array<uint64_t, 4> cur_gens{};
-        for (uint32_t t = 0; t < 4; ++t) {
+        std::array<uint64_t, 8> cur_gens{};
+        std::array<uint32_t, 8> cur_smp_keys{};
+        for (uint32_t t = 0; t < 8; ++t) {
             const int32_t id = d.tex_ids[t];
+            const auto& ts = d.tex_samplers[t];
+            const bool efb_default_clamp = !ts.has_mode0 &&
+                                           id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase);
+            const GxWrapMode ws = efb_default_clamp ? GxWrapMode::Clamp : ts.wrap_s;
+            const GxWrapMode wt = efb_default_clamp ? GxWrapMode::Clamp : ts.wrap_t;
+            const bool mag_n = efb_default_clamp ? false : ts.mag_nearest;
+            const bool min_n = efb_default_clamp ? false : ts.min_nearest;
+            const uint32_t skey = make_sampler_key(ws, wt, mag_n, min_n);
+            cur_smp_keys[t] = skey;
+
             mat_key ^= static_cast<uint32_t>(id);
+            mat_key *= 1099511628211ull;
+            mat_key ^= skey;
             mat_key *= 1099511628211ull;
             if (id >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase)) {
                 auto eit = efb_textures_.find(static_cast<uint32_t>(id));
@@ -1732,7 +1795,9 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
         }
         VkDescriptorSet mat_set = VK_NULL_HANDLE;
         auto mit = live_mat_cache_.find(mat_key);
-        if (mit != live_mat_cache_.end() && mit->second.tex_gens == cur_gens) {
+        if (mit != live_mat_cache_.end() &&
+            mit->second.tex_gens == cur_gens &&
+            mit->second.sampler_keys == cur_smp_keys) {
             mat_set = mit->second.set;
         } else {
             if (mit != live_mat_cache_.end()) {
@@ -1787,21 +1852,24 @@ void GxVulkanBackend::record_live_frame_commands(VkCommandBuffer cmd,
                     }
                     return white_fallback_.view;
                 };
-                VkDescriptorImageInfo imgs[4]{};
-                for (uint32_t t = 0; t < 4; ++t) {
-                    VkSampler smp = (d.tex_ids[t] >= static_cast<int32_t>(GxStateProcessor::kEfbTexIdBase))
-                                        ? clamp_smp
-                                        : default_smp;
+                VkDescriptorImageInfo imgs[8]{};
+                for (uint32_t t = 0; t < 8; ++t) {
+                    const uint32_t skey = cur_smp_keys[t];
+                    const auto ws = static_cast<GxWrapMode>(skey & 0x3u);
+                    const auto wt = static_cast<GxWrapMode>((skey >> 2) & 0x3u);
+                    const bool mag_n = ((skey >> 4) & 1u) != 0u;
+                    const bool min_n = ((skey >> 5) & 1u) != 0u;
+                    VkSampler smp = get_or_create_sampler(ws, wt, mag_n, min_n);
                     imgs[t] = {smp, resolve_view(d.tex_ids[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 }
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 w.dstSet = mat_set;
                 w.dstBinding = 0;
-                w.descriptorCount = 4;
+                w.descriptorCount = 8;
                 w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = imgs;
                 vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
-                live_mat_cache_[mat_key] = CachedLiveMaterial{mat_set, cur_gens};
+                live_mat_cache_[mat_key] = CachedLiveMaterial{mat_set, cur_gens, cur_smp_keys};
             }
         }
 

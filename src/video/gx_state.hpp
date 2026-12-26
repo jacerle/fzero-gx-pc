@@ -97,17 +97,25 @@ struct GxTevStage {
     bool alpha_clamp{true};
     uint8_t alpha_out_reg{0};
 
-    uint8_t tex_map{0xFF};   // 0..3 or 0xFF = none
-    uint8_t tex_coord{0xFF}; // 0..1 or 0xFF = none
+    uint8_t tex_map{0xFF};   // 0..7 or 0xFF = none
+    uint8_t tex_coord{0xFF}; // 0..7 or 0xFF = none
     uint8_t ras_chan{0};     // 0 = Color0A0, 1 = Color1A1, 0xFF = null
     uint8_t kcolor_sel{12};  // GX_TEV_KCSEL_K0 = 12..15, constants 0..7, RGB 16..31
     uint8_t kalpha_sel{20};  // GX_TEV_KASEL_K0_A = 20..23
     uint8_t ras_swap{0};
     uint8_t tex_swap{0};
+    uint32_t ind_cmd{0};     // Raw 21-bit BP IND_CMD0..15 (0x10..0x1F)
 };
 
 struct GxTevConfig {
     uint32_t num_stages{1};
+    uint32_t num_ind_stages{0};
+    uint32_t ind_iref{0};
+    uint32_t ind_ss0{0};
+    uint32_t ind_ss1{0};
+    std::array<std::array<float, 6>, 3> ind_mtx{};
+    std::array<int8_t, 3> ind_scale_exp{0, 0, 0};
+    std::array<uint8_t, 3> ind_scale_raw{17, 17, 17};
     std::array<GxTevStage, 16> stages{};
     std::array<std::array<float, 4>, 4> tev_regs{{
         {0.0f, 0.0f, 0.0f, 1.0f},
@@ -158,6 +166,10 @@ bool evaluate_tev_cpu(const GxTevConfig& cfg,
                       const std::array<float, 4>& ras_color,
                       const std::array<std::array<float, 4>, 4>& tex_samples,
                       std::array<float, 4>& out_rgba);
+bool evaluate_tev_cpu_8(const GxTevConfig& cfg,
+                        const std::array<float, 4>& ras_color,
+                        const std::array<std::array<float, 4>, 8>& tex_samples,
+                        std::array<float, 4>& out_rgba);
 
 // Converts a row-major GameCube GX 4x4 projection matrix (Z in [-1, 0]) to a column-major
 // Vulkan projection matrix (Z in [0, 1], Y-flipped), applying Hor+ aspect widening when !is_ortho.
@@ -174,6 +186,8 @@ std::array<float, 16> gx_make_ortho_mtx(float top, float bottom, float left, flo
 struct GxBlendState {
     bool blend_enable{false};
     bool subtract{false};
+    bool logic_enable{false};
+    uint8_t logic_op{0};
     uint8_t src_factor{4}; // GX_BL_SRCALPHA
     uint8_t dst_factor{5}; // GX_BL_INVSRCALPHA
     bool color_update{true};
@@ -183,6 +197,21 @@ struct GxBlendState {
 };
 
 GxBlendState gx_blend_state_from_mode(GxBlendMode mode);
+
+struct GxTexSamplerState {
+    GxWrapMode wrap_s{GxWrapMode::Repeat};
+    GxWrapMode wrap_t{GxWrapMode::Repeat};
+    bool mag_nearest{false};
+    bool min_nearest{false};
+    uint8_t mip_mode{0};  // 0 = none, 1 = nearest, 2 = linear
+    uint8_t max_aniso{0}; // 0 = 1x, 1 = 2x, 2 = 4x
+    float lod_bias{0.0f};
+    float min_lod{0.0f};
+    float max_lod{0.0f};
+    bool has_mode0{false};
+
+    bool operator==(const GxTexSamplerState&) const = default;
+};
 
 struct GxLight {
     std::array<float, 4> color{0.0f, 0.0f, 0.0f, 0.0f};
@@ -216,7 +245,8 @@ struct GxDrawCommand {
     bool depth_test{true};
     bool depth_write{true};
     GxCompare depth_func{GxCompare::LEqual};
-    std::array<int32_t, 4> tex_ids{-1, -1, -1, -1}; // >= 0x10000 => EFB copy slot
+    std::array<int32_t, 8> tex_ids{-1, -1, -1, -1, -1, -1, -1, -1}; // >= 0x10000 => EFB copy slot
+    std::array<GxTexSamplerState, 8> tex_samplers{};
     std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
     bool has_viewport{false};
@@ -361,6 +391,8 @@ public:
         std::array<float, 16> proj_mtx{};
         bool is_ortho{false};
         std::array<float, 12> current_pos_mtx{};
+        std::array<float, 9> current_nrm_mtx{};
+        bool has_current_nrm_mtx{false};
         uint32_t current_mtx{0};
         uint32_t vtx_desc_mask{0};
         uint32_t cp_vcd_lo{0};
@@ -371,6 +403,9 @@ public:
         bool depth_test{true};
         bool depth_write{true};
         GxCompare depth_func{GxCompare::LEqual};
+        bool z_comp_loc{true};
+        uint8_t line_width{6};
+        uint8_t point_size{6};
         std::array<float, 4> mat_color{};
         std::array<float, 4> mat_color1{};
         std::array<float, 4> ambient_color{};
@@ -383,7 +418,8 @@ public:
         uint32_t copy_clear_z{0x00FFFFFFu};
         std::array<float, 6> viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
         std::array<uint32_t, 4> scissor{0u, 0u, 640u, 480u};
-        std::array<int32_t, 4> bound_tex{-1, -1, -1, -1};
+        std::array<int32_t, 8> bound_tex{-1, -1, -1, -1, -1, -1, -1, -1};
+        std::array<GxTexSamplerState, 8> tex_samplers{};
         GxTevConfig tev{};
     };
     DecodedState decoded_state() const;
@@ -410,6 +446,8 @@ private:
     mutable std::mutex mu_;
 
     std::array<std::array<float, 12>, 10> pos_mtx_{};
+    std::array<std::array<float, 9>, 10> nrm_mtx_{};
+    std::array<bool, 10> has_nrm_mtx_{};
     std::array<float, 256> xf_mtx_mem_{};
     std::array<float, 256> xf_dual_mtx_mem_{};
     uint32_t current_mtx_{0};
@@ -454,6 +492,9 @@ private:
     bool depth_test_{true};
     bool depth_write_{true};
     GxCompare depth_func_{GxCompare::LEqual};
+    bool z_comp_loc_{true};
+    uint8_t line_width_{6};
+    uint8_t point_size_{6};
 
     std::array<float, 4> mat_color_{1.0f, 1.0f, 1.0f, 1.0f};
     std::array<float, 4> mat_color1_{1.0f, 1.0f, 1.0f, 1.0f};
@@ -466,7 +507,8 @@ private:
     uint8_t num_chans_{1};
     bool use_xf_lighting_{false};
     GxTevConfig tev_{};
-    std::array<int32_t, 4> bound_tex_{-1, -1, -1, -1};
+    std::array<int32_t, 8> bound_tex_{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::array<GxTexSamplerState, 8> tex_samplers_{};
 
     // Active primitive assembly
     bool in_primitive_{false};

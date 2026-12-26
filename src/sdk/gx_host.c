@@ -941,7 +941,7 @@ void GXLoadTexObjPreLoaded(GXTexObj *obj, GXTexRegion *region, GXTexMapID id) {
     gx->bpSentNot = 0;
 
     handle_id = t->image3 & 0x1FFFFFu;
-    if (map < 4u && !s_dl_active) {
+    if (map < 8u && !s_dl_active) {
         int32_t tex_id = -1;
         if (handle_id > 0u && handle_id <= s_tex_handle_count) {
             if (s_tex_is_efb[handle_id]) {

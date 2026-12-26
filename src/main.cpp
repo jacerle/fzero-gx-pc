@@ -391,11 +391,18 @@ int run_headless_boot(const char* rom_path_override,
                 std::cout << "[perf] Saved " << perf.active_log_path() << " | " << format_perf_summary(st) << "\n";
             }
             const auto ast = audio.status();
-            std::cout << "[headless-boot] Reached target " << frames << " frames cleanly!"
-                      << " (gx_fifo_errs=" << global_gx_state().fifo_error_count()
+            const uint64_t fifo_errs = global_gx_state().fifo_error_count();
+            std::cout << "[headless-boot] Reached target " << frames << " frames"
+                      << (fifo_errs == 0 ? " cleanly!" : " WITH GX FIFO ERRORS!")
+                      << " (gx_fifo_errs=" << fifo_errs
                       << ", audio pcm_nonzero=" << ast.game_pcm_nonzero_frames
                       << "/" << ast.game_pcm_total_frames
                       << ", peak=" << ast.game_pcm_peak << ")\n" << std::flush;
+            if (fifo_errs > 0) {
+                std::cerr << "[headless-boot] Last GX FIFO error: "
+                          << global_gx_state().last_fifo_error() << "\n" << std::flush;
+                std::exit(1);
+            }
             std::exit(0);
         }
     });

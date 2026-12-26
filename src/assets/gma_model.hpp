@@ -14,6 +14,12 @@ struct GxVertex {
     float color[4]{1.0f, 1.0f, 1.0f, 1.0f};
     float uv0[2]{0.0f, 0.0f};
     float uv1[2]{0.0f, 0.0f};
+    float uv2[2]{0.0f, 0.0f};
+    float uv3[2]{0.0f, 0.0f};
+    float uv4[2]{0.0f, 0.0f};
+    float uv5[2]{0.0f, 0.0f};
+    float uv6[2]{0.0f, 0.0f};
+    float uv7[2]{0.0f, 0.0f};
 };
 
 enum class GxCullMode : uint8_t {

@@ -3,8 +3,10 @@
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec4 in_color;
-layout(location = 3) in vec2 in_uv0;
-layout(location = 4) in vec2 in_uv1;
+layout(location = 3) in vec4 in_uv01;
+layout(location = 4) in vec4 in_uv23;
+layout(location = 5) in vec4 in_uv45;
+layout(location = 6) in vec4 in_uv67;
 
 struct GxLightGpu {
     vec4 color;
@@ -28,10 +30,12 @@ layout(set = 0, binding = 0) uniform GxCameraUbo {
 
 layout(location = 0) out vec3 v_view_normal;
 layout(location = 1) out vec4 v_color;
-layout(location = 2) out vec2 v_uv0;
-layout(location = 3) out vec2 v_uv1;
-layout(location = 4) out float v_view_depth;
-layout(location = 5) out vec3 v_view_pos;
+layout(location = 2) out vec4 v_uv01;
+layout(location = 3) out vec4 v_uv23;
+layout(location = 4) out vec4 v_uv45;
+layout(location = 5) out vec4 v_uv67;
+layout(location = 6) out float v_view_depth;
+layout(location = 7) out vec3 v_view_pos;
 
 void main() {
     vec4 view_pos = u_cam.modelview * vec4(in_pos, 1.0);
@@ -41,8 +45,10 @@ void main() {
     float nlen = length(n);
     v_view_normal = nlen > 1e-5 ? (n / nlen) : vec3(0.0, 1.0, 0.0);
     v_color = in_color;
-    v_uv0 = in_uv0;
-    v_uv1 = (u_cam.draw_flags.y != 0u) ? (v_view_normal.xy * 0.5 + 0.5) : in_uv1;
+    v_uv01 = vec4(in_uv01.xy, (u_cam.draw_flags.y != 0u) ? (v_view_normal.xy * 0.5 + 0.5) : in_uv01.zw);
+    v_uv23 = in_uv23;
+    v_uv45 = in_uv45;
+    v_uv67 = in_uv67;
     v_view_depth = -view_pos.z;
     v_view_pos = view_pos.xyz;
 }
