@@ -1,0 +1,13 @@
+--- a/src/rel/main_rel/enemy_ctrl.c
++++ b/src/rel/main_rel/enemy_ctrl.c
+@@ -1119,7 +1119,9 @@
+                 if (zone->type != CPU_ZONE_RECHARGE || zone->end < prog->lap_distance) {
+                     continue;
+                 }
+-                if (zone->group == ai->lane % (prog->branch_record_count - 1) + 1) {
++                /* fzgx-pc: guard modulo by zero when branch_record_count <= 1 (PowerPC divw doesn't trap, x86 idiv raises SIGFPE). */
++                if (prog->branch_record_count > 1 &&
++                    zone->group == ai->lane % (prog->branch_record_count - 1) + 1) {
+                     ai->flags |= CPU_TO_RECHARGE;
+                 } else if (prog->branch_record_count <= 1) {
+                     ai->next_lane = zone->group - 1;

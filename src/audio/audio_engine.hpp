@@ -27,6 +27,8 @@ struct AudioStatus {
     uint64_t game_pcm_total_frames{0};
     uint64_t game_pcm_nonzero_frames{0};
     float game_pcm_peak{0.0f};
+    uint64_t game_pcm_underruns{0};
+    uint64_t game_pcm_overruns{0};
 };
 
 class AudioEngine {
@@ -59,6 +61,9 @@ public:
                        uint32_t sample_rate_hz, bool big_endian = false);
     void clear_game_pcm();
 
+    // Renders `frame_count` stereo 48 kHz float32 frames from the active audio queues.
+    void mix_frames(float* out_stereo, size_t frame_count);
+
     AudioStatus status() const;
 
 private:
@@ -66,7 +71,6 @@ private:
                                            SDL_AudioStream* stream,
                                            int additional_amount,
                                            int total_amount);
-    void mix_frames(float* out_stereo, size_t frame_count);
 
     SDL_AudioStream* stream_{nullptr};
     bool device_open_{false};
@@ -96,6 +100,8 @@ private:
     uint64_t game_pcm_total_frames_{0};
     uint64_t game_pcm_nonzero_frames_{0};
     float game_pcm_peak_{0.0f};
+    uint64_t game_pcm_underruns_{0};
+    uint64_t game_pcm_overruns_{0};
     std::vector<float> scratch_adx_;
 };
 

@@ -144,24 +144,25 @@ void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_coun
             }
         }
     }
-    // Cap buffered game AI DMA audio to ~120 ms (5760 stereo frames = 11520 floats)
-    constexpr size_t kTargetFrames = kOutputSampleRate * 48 / 1000; // 48 ms target fill
-    constexpr size_t kMaxGameFloats = (kOutputSampleRate * 120 / 1000) * 2;
+    // Cap buffered game AI DMA audio to ~160 ms (7680 stereo frames = 15360 floats)
+    constexpr size_t kTargetFrames = kOutputSampleRate * 60 / 1000; // 60 ms target fill
+    constexpr size_t kMaxGameFloats = (kOutputSampleRate * 160 / 1000) * 2;
     if (game_pcm_queue_.size() > kMaxGameFloats) {
         const size_t target_floats = kTargetFrames * 2;
         const size_t drop = game_pcm_queue_.size() - target_floats;
         game_pcm_queue_.erase(game_pcm_queue_.begin(),
                               game_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(drop & ~size_t{1}));
+        ++game_pcm_overruns_;
     }
 
-    // Gentle proportional drift compensation (±0.5% max) keeps the queue centered near
-    // kTargetFrames so 60.00 Hz VSync vs 59.94 Hz NTSC vs 48 kHz audio crystal never drifts
-    // into an audible overrun drop or underrun dropout.
+    // Gentle proportional drift compensation (±1.0% max, <0.17 semitones) keeps the queue centered
+    // near kTargetFrames so 60.00 Hz VSync vs 59.94 Hz NTSC vs 48 kHz audio crystal never drifts
+    // into an audible overrun drop or underrun dropout, and recovers headroom quickly after hitches.
     const double queued_frames = static_cast<double>(game_pcm_queue_.size() / 2);
     const double fill_err = (queued_frames - static_cast<double>(kTargetFrames)) /
                             static_cast<double>(kTargetFrames);
     const double drift_scale =
-        game_primed_ ? (1.0 + std::clamp(fill_err * 0.004, -0.005, 0.005)) : 1.0;
+        game_primed_ ? (1.0 + std::clamp(fill_err * 0.008, -0.010, 0.010)) : 1.0;
     const double adj_step = step * drift_scale;
 
     // Linear interpolation from in_rate (32 kHz or 48 kHz) to kOutputSampleRate (48 kHz)
@@ -196,6 +197,8 @@ void AudioEngine::clear_game_pcm() {
     game_pcm_total_frames_ = 0;
     game_pcm_nonzero_frames_ = 0;
     game_pcm_peak_ = 0.0f;
+    game_pcm_underruns_ = 0;
+    game_pcm_overruns_ = 0;
 }
 
 AudioStatus AudioEngine::status() const {
@@ -214,6 +217,8 @@ AudioStatus AudioEngine::status() const {
     s.game_pcm_total_frames = game_pcm_total_frames_;
     s.game_pcm_nonzero_frames = game_pcm_nonzero_frames_;
     s.game_pcm_peak = game_pcm_peak_;
+    s.game_pcm_underruns = game_pcm_underruns_;
+    s.game_pcm_overruns = game_pcm_overruns_;
     return s;
 }
 
@@ -251,12 +256,16 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
 
     std::lock_guard lock(mutex_);
 
-    // Hold a 45 ms initial jitter pre-buffer (2160 stereo frames @ 48 kHz) before draining so
-    // async SDL3 audio callbacks never starve between 59.94 Hz VIWaitForRetrace bursts. After an
-    // unavoidable loading underrun, re-prime faster (20 ms) to minimize silence gaps.
-    constexpr size_t kPrebufferFrames = kOutputSampleRate * 45 / 1000;
-    constexpr size_t kReprimeFrames = kOutputSampleRate * 20 / 1000;
-    const size_t prime_threshold = game_had_underrun_ ? kReprimeFrames : kPrebufferFrames;
+    // Hold a 60 ms initial jitter pre-buffer (2880 stereo frames @ 48 kHz) before draining so
+    // async SDL3/PipeWire callbacks (often 1024 frames = 21.3 ms) never starve between 59.94 Hz
+    // VIWaitForRetrace bursts. After an unavoidable loading underrun, re-prime to at least 48 ms
+    // AND always exceed `frame_count + 25 ms` so the re-primed callback can never immediately
+    // underrun into a repeated stutter loop.
+    constexpr size_t kPrebufferFrames = kOutputSampleRate * 60 / 1000;
+    constexpr size_t kReprimeFrames = kOutputSampleRate * 48 / 1000;
+    constexpr size_t kCallbackSafetyMargin = kOutputSampleRate * 25 / 1000;
+    const size_t base_threshold = game_had_underrun_ ? kReprimeFrames : kPrebufferFrames;
+    const size_t prime_threshold = std::max(base_threshold, frame_count + kCallbackSafetyMargin);
     const size_t avail_frames = game_pcm_queue_.size() / 2;
     if (!game_primed_ && avail_frames >= prime_threshold) {
         game_primed_ = true;
@@ -287,6 +296,7 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
             game_last_out_r_ = 0.0f;
             game_primed_ = false;
             game_had_underrun_ = true;
+            ++game_pcm_underruns_;
         }
     }
 

@@ -98,8 +98,12 @@ void fzgx_vi_wait_for_retrace(void) {
         fzgx::g_last_vi_game_sim_ms =
             std::chrono::duration<float, std::milli>(now - last_return_tp).count();
     }
-    if (next_retrace <= now - kNtscField) {
-        next_retrace = now + kNtscField; // first call, or fell more than a field behind: resync
+    if (!has_last_return) {
+        next_retrace = now + kNtscField; // first call
+    } else if (next_retrace <= now - kNtscField) {
+        // Fell more than a field behind (e.g., loading hitch): present immediately without adding
+        // an extra 16.68 ms sleep stall that would starve the audio buffer.
+        next_retrace = now;
     }
     const auto field_start = next_retrace - kNtscField;
     if (fzgx::g_vi_interp_hook) {

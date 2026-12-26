@@ -1426,13 +1426,56 @@ void test_phase6_audio_fmv_horplus_interpolation() {
         assert(st.game_pcm_nonzero_frames == 160u);
         assert(std::fabs(st.game_pcm_peak - 0.5f) < 1e-3f);
     }
-    // Pushing >120 ms of 32 kHz PCM triggers the latency cap instead of growing unbounded.
-    for (int chunk = 0; chunk < 30; ++chunk) {
+    // Pushing >160 ms of 32 kHz PCM triggers the latency cap instead of growing unbounded.
+    for (int chunk = 0; chunk < 40; ++chunk) {
         fzgx_audio_push_ai_dma(pcm32.data(), 160u, 32000u, false);
     }
-    assert(audio.status().game_pcm_buffered_frames <= (fzgx::AudioEngine::kOutputSampleRate * 120u / 1000u));
+    assert(audio.status().game_pcm_buffered_frames <= (fzgx::AudioEngine::kOutputSampleRate * 160u / 1000u));
+    assert(audio.status().game_pcm_overruns >= 1u);
     fzgx_audio_clear_ai_dma();
     assert(audio.status().game_pcm_buffered_frames == 0u);
+
+    // 1b. Regression: after a single loading hitch causes an underrun, steady 59.94 Hz
+    //     pushes drained by 1024-frame (21.3 ms) or 2048-frame (42.7 ms) SDL3 callbacks must
+    //     re-prime cleanly with zero subsequent underruns (guards against kReprimeFrames < callback chunk).
+    for (const size_t cb_frames : {size_t{1024}, size_t{2048}}) {
+        std::vector<float> mix_out(cb_frames * 2, 0.0f);
+        // Prime with 5 video frames (~83 ms), then drain to force 1 loading-hitch underrun.
+        for (int f = 0; f < 5; ++f) {
+            for (int c = 0; c < 3; ++c) {
+                audio.push_game_pcm(pcm32.data(), 160u, 32000u, false);
+            }
+        }
+        for (int cb = 0; cb < 5; ++cb) {
+            audio.mix_frames(mix_out.data(), cb_frames);
+        }
+        const uint64_t hitch_underruns = audio.status().game_pcm_underruns;
+        assert(hitch_underruns == 1u);
+
+        // Now simulate 120 steady 59.94 Hz video frames (~2 seconds) interleaved with
+        // cb_frames audio callbacks at 48 kHz wall-clock rate.
+        double audio_cb_accum = 0.0;
+        uint32_t ai_frac = 0;
+        uint32_t ai_accum = 0;
+        for (int f = 0; f < 120; ++f) {
+            ai_frac += 5339u;
+            ai_accum += ai_frac / 10u;
+            ai_frac %= 10u;
+            while (ai_accum >= 160u) {
+                ai_accum -= 160u;
+                audio.push_game_pcm(pcm32.data(), 160u, 32000u, false);
+            }
+            audio_cb_accum += 48000.0 / 59.94006;
+            while (audio_cb_accum >= static_cast<double>(cb_frames)) {
+                audio_cb_accum -= static_cast<double>(cb_frames);
+                audio.mix_frames(mix_out.data(), cb_frames);
+            }
+        }
+        const auto st = audio.status();
+        assert(st.game_pcm_underruns == hitch_underruns);
+        assert(st.game_pcm_overruns == 0u);
+        audio.clear_game_pcm();
+    }
 
     // 2. Software AX DSP mixer produces silent output when no voices are active,
     //    and routes AuxA wet returns into the main stereo mix when an AuxA callback is registered.
