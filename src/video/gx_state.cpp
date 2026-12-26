@@ -1356,12 +1356,20 @@ void GxStateProcessor::apply_bp_register(uint32_t reg_val) {
             }
             entries = std::min(entries, 16384u);
             const size_t byte_len = static_cast<size_t>(entries) * 2u;
-            LiveTlutDesc desc{};
-            desc.bytes.resize(byte_len);
-            std::memcpy(desc.bytes.data(), sit->second.data, byte_len);
-            desc.num_entries = entries;
-            desc.generation = ++live_tlut_gen_;
-            tlut_slots_[tmem_offset] = std::move(desc);
+            auto existing = tlut_slots_.find(tmem_offset);
+            if (existing != tlut_slots_.end() &&
+                existing->second.num_entries == entries &&
+                existing->second.bytes.size() == byte_len &&
+                std::memcmp(existing->second.bytes.data(), sit->second.data, byte_len) == 0) {
+                // Palette contents unchanged: keep existing generation to avoid redundant re-uploads.
+            } else {
+                LiveTlutDesc desc{};
+                desc.bytes.resize(byte_len);
+                std::memcpy(desc.bytes.data(), sit->second.data, byte_len);
+                desc.num_entries = entries;
+                desc.generation = ++live_tlut_gen_;
+                tlut_slots_[tmem_offset] = std::move(desc);
+            }
         }
     } else if ((reg_id >= 0x80u && reg_id <= 0x83u) || (reg_id >= 0xA0u && reg_id <= 0xA3u)) { // GX_BP_REG_SETMODE0_0..7
         const uint32_t map = (reg_id < 0xA0u) ? static_cast<uint32_t>(reg_id - 0x80u)
@@ -2164,6 +2172,8 @@ void GxStateProcessor::register_texture(int32_t tex_id,
     if (meta_same && !force_invalidate) {
         return;
     }
+    // Never dereference `data` here (GXInitTexObj* buffers may be uninitialized or populated later);
+    // GxVulkanBackend deduplicates unchanged pixel bytes at render/upload time.
     const uint64_t gen = ++live_texture_gen_;
     live_textures_[tex_id] = LiveTextureDesc{data, width, height, gx_fmt, mips, gen};
 }

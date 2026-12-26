@@ -124,7 +124,15 @@ void fzgx_vi_wait_for_retrace(void) {
     }
     const auto after = clock::now();
     if (after < next_retrace) {
-        std::this_thread::sleep_until(next_retrace);
+        // Hybrid sleep: yield to OS until ~1.5 ms before target, then short spin to avoid
+        // Linux timer-slack overshoots that miss 60 Hz VSync boundaries.
+        constexpr auto kSpinMargin = std::chrono::microseconds(1500);
+        if (next_retrace - after > kSpinMargin) {
+            std::this_thread::sleep_until(next_retrace - kSpinMargin);
+        }
+        while (clock::now() < next_retrace) {
+            std::this_thread::yield();
+        }
     }
     next_retrace += kNtscField;
     last_return_tp = clock::now();

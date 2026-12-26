@@ -92,6 +92,7 @@ private:
     float game_last_out_l_{0.0f};
     float game_last_out_r_{0.0f};
     bool game_primed_{false};
+    bool game_had_underrun_{false};
     uint64_t game_pcm_total_frames_{0};
     uint64_t game_pcm_nonzero_frames_{0};
     float game_pcm_peak_{0.0f};

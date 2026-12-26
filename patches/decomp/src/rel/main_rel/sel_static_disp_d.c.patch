@@ -8,6 +8,15 @@
  #include "rel/main_rel/load_api.h"
  #include "rel/main_rel/objput_api.h"
  #include "dol/gxutil.h"
+@@ -330,7 +331,7 @@
+ 
+ /* fzgx:begin parts_load_car */
+ void parts_load_car(PartSelection *selection, CarPart *parts) {
+-    char *names[75] = PART_FILES;
++    char names[75][8] = PART_FILES; /* fzgx-pc: writable copy; avoid mutating .rodata literals */
+     s16 kind;
+     s16 lod;
+     s16 i;
 @@ -364,6 +365,7 @@
          }
          sprintf(fmi, "parts_%s.fmi", names[part]);
@@ -16,3 +25,21 @@
      }
  }
  /* fzgx:end parts_load_car */
+@@ -1025,7 +1027,7 @@
+ 
+ /* fzgx:begin parts_queue_car_files */
+ void parts_queue_car_files(PartSelection *selection, u8 *unused) {
+-    char *names[75] = PART_FILES;
++    char names[75][8] = PART_FILES; /* fzgx-pc: writable copy; avoid mutating .rodata literals */
+     s16 i;
+     s16 k;
+     s16 j;
+@@ -1311,7 +1313,7 @@
+ static void parts_load_emblems(CarEmblemModel *emblems, s16 part, s16 mask) {
+     s16 i;
+     s16 j;
+-    char *names[75] = PART_FILES;
++    char names[75][8] = PART_FILES; /* fzgx-pc: writable copy; avoid mutating .rodata literals */
+     char buffer[0x40];
+     u8 c;
+ 

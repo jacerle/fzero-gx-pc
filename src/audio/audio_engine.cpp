@@ -145,27 +145,26 @@ void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_coun
         }
     }
     // Cap buffered game AI DMA audio to ~120 ms (5760 stereo frames = 11520 floats)
+    constexpr size_t kTargetFrames = kOutputSampleRate * 48 / 1000; // 48 ms target fill
     constexpr size_t kMaxGameFloats = (kOutputSampleRate * 120 / 1000) * 2;
     if (game_pcm_queue_.size() > kMaxGameFloats) {
-        const size_t drop = game_pcm_queue_.size() - (kMaxGameFloats / 2);
+        const size_t target_floats = kTargetFrames * 2;
+        const size_t drop = game_pcm_queue_.size() - target_floats;
         game_pcm_queue_.erase(game_pcm_queue_.begin(),
                               game_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(drop & ~size_t{1}));
     }
 
-    if (in_rate == kOutputSampleRate) {
-        for (size_t i = 0; i < frame_count; ++i) {
-            const float l = read_sample(i * 2);
-            const float r = read_sample(i * 2 + 1);
-            game_pcm_queue_.push_back(l);
-            game_pcm_queue_.push_back(r);
-        }
-        game_prev_l_ = read_sample((frame_count - 1) * 2);
-        game_prev_r_ = read_sample((frame_count - 1) * 2 + 1);
-        game_resample_frac_ = 0.0;
-        return;
-    }
+    // Gentle proportional drift compensation (±0.5% max) keeps the queue centered near
+    // kTargetFrames so 60.00 Hz VSync vs 59.94 Hz NTSC vs 48 kHz audio crystal never drifts
+    // into an audible overrun drop or underrun dropout.
+    const double queued_frames = static_cast<double>(game_pcm_queue_.size() / 2);
+    const double fill_err = (queued_frames - static_cast<double>(kTargetFrames)) /
+                            static_cast<double>(kTargetFrames);
+    const double drift_scale =
+        game_primed_ ? (1.0 + std::clamp(fill_err * 0.004, -0.005, 0.005)) : 1.0;
+    const double adj_step = step * drift_scale;
 
-    // Linear interpolation from in_rate (32 kHz) to kOutputSampleRate (48 kHz)
+    // Linear interpolation from in_rate (32 kHz or 48 kHz) to kOutputSampleRate (48 kHz)
     double pos = game_resample_frac_;
     while (pos < static_cast<double>(frame_count) - 1e-9) {
         const ptrdiff_t i0 = static_cast<ptrdiff_t>(pos) - 1;
@@ -177,7 +176,7 @@ void AudioEngine::push_game_pcm(const int16_t* stereo_samples, size_t frame_coun
         const float r1 = read_sample(i1 * 2 + 1);
         game_pcm_queue_.push_back(l0 + (l1 - l0) * frac);
         game_pcm_queue_.push_back(r0 + (r1 - r0) * frac);
-        pos += step;
+        pos += adj_step;
     }
     game_resample_frac_ = std::max(0.0, pos - static_cast<double>(frame_count));
     game_prev_l_ = read_sample((frame_count - 1) * 2);
@@ -193,6 +192,7 @@ void AudioEngine::clear_game_pcm() {
     game_last_out_l_ = 0.0f;
     game_last_out_r_ = 0.0f;
     game_primed_ = false;
+    game_had_underrun_ = false;
     game_pcm_total_frames_ = 0;
     game_pcm_nonzero_frames_ = 0;
     game_pcm_peak_ = 0.0f;
@@ -251,11 +251,14 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
 
     std::lock_guard lock(mutex_);
 
-    // Hold a 35 ms jitter pre-buffer (1680 stereo frames @ 48 kHz) before draining so
-    // async SDL3 audio callbacks never starve between 59.94 Hz VIWaitForRetrace bursts.
-    constexpr size_t kPrebufferFrames = kOutputSampleRate * 35 / 1000;
+    // Hold a 45 ms initial jitter pre-buffer (2160 stereo frames @ 48 kHz) before draining so
+    // async SDL3 audio callbacks never starve between 59.94 Hz VIWaitForRetrace bursts. After an
+    // unavoidable loading underrun, re-prime faster (20 ms) to minimize silence gaps.
+    constexpr size_t kPrebufferFrames = kOutputSampleRate * 45 / 1000;
+    constexpr size_t kReprimeFrames = kOutputSampleRate * 20 / 1000;
+    const size_t prime_threshold = game_had_underrun_ ? kReprimeFrames : kPrebufferFrames;
     const size_t avail_frames = game_pcm_queue_.size() / 2;
-    if (!game_primed_ && avail_frames >= kPrebufferFrames) {
+    if (!game_primed_ && avail_frames >= prime_threshold) {
         game_primed_ = true;
     }
     if (game_primed_) {
@@ -283,6 +286,7 @@ void AudioEngine::mix_frames(float* out_stereo, size_t frame_count) {
             game_last_out_l_ = 0.0f;
             game_last_out_r_ = 0.0f;
             game_primed_ = false;
+            game_had_underrun_ = true;
         }
     }
 

@@ -193,6 +193,10 @@ private:
                              GpuTexture& out_tex);
     bool upload_rgba_texture_mips(const std::vector<GxDecodedMip>& mips,
                                   GpuTexture& out_tex);
+    bool upload_rgba_texture_mips_cmd(VkCommandBuffer cmd,
+                                      uint32_t fi,
+                                      const std::vector<GxDecodedMip>& mips,
+                                      GpuTexture& out_tex);
     bool ensure_efb_texture(uint32_t efb_id, uint32_t width, uint32_t height, uint32_t copy_fmt, uint32_t fi);
     bool ensure_efb_readback_slot(uint32_t fi, uint32_t width, uint32_t height, bool need_downscale);
     void destroy_efb_readback_resources();
@@ -288,6 +292,7 @@ private:
         GpuTexture gpu{};
         uint64_t generation{0};
         uint64_t tlut_generation{0};
+        uint64_t content_hash{0};
         uint32_t mip_levels{1};
     };
     struct CachedLiveMaterial {
@@ -299,6 +304,7 @@ private:
     std::unordered_map<uint64_t, CachedLiveTexture> live_textures_;
     std::unordered_map<uint64_t, CachedLiveMaterial> live_mat_cache_;
     std::array<std::vector<GpuTexture>, kFramesInFlight> retired_live_textures_{};
+    std::array<std::vector<GpuBuffer>, kFramesInFlight> retired_live_buffers_{};
     std::array<std::vector<VkDescriptorSet>, kFramesInFlight> retired_live_desc_sets_{};
 
     struct EfbReadbackSlot {

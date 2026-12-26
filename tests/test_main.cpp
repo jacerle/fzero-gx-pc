@@ -1711,6 +1711,8 @@ void test_gx_live_texture_rebind_invalidation() {
     assert(d2.generation > d1.generation);
 
     // Explicit re-init (GXInitTexObj) on the same handle/dims bumps generation without dereferencing pixels
+    uint8_t tiny_buf[1] = {0};
+    gx.register_texture(8, tiny_buf, 128, 128, static_cast<uint32_t>(fzgx::GxTexFmt::RGBA8), true);
     gx.register_texture(7, buf.data(), 16, 8, static_cast<uint32_t>(fzgx::GxTexFmt::RGB5A3), true);
     fzgx::GxStateProcessor::LiveTextureDesc d3{};
     assert(gx.lookup_texture(7, d3));
@@ -1721,6 +1723,31 @@ void test_gx_live_texture_rebind_invalidation() {
     fzgx::GxStateProcessor::LiveTextureDesc d4{};
     assert(gx.lookup_texture(7, d4));
     assert(d4.generation == d3.generation);
+
+    // TLUT loads with identical palette bytes keep tlut_generation stable; modified bytes bump it
+    std::vector<uint8_t> tlut_bytes(32, 0xABu);
+    gx.register_tlut_data(3, tlut_bytes.data(), 16);
+    auto load_tlut_bp = [&](uint16_t tmem_off) {
+        std::vector<uint8_t> bp;
+        auto push_bp = [&](uint8_t reg, uint32_t val) {
+            bp.push_back(0x61u);
+            bp.push_back(reg);
+            bp.push_back(static_cast<uint8_t>((val >> 16) & 0xFFu));
+            bp.push_back(static_cast<uint8_t>((val >> 8) & 0xFFu));
+            bp.push_back(static_cast<uint8_t>(val & 0xFFu));
+        };
+        push_bp(0x64u, 3u);
+        push_bp(0x65u, static_cast<uint32_t>(tmem_off & 0x3FFu) | (1u << 10));
+        gx.submit_fifo_bytes(bp, nullptr);
+    };
+    load_tlut_bp(0x10u);
+    fzgx::GxStateProcessor::LiveTlutDesc t0{}, t1{}, t2{};
+    assert(gx.lookup_tlut(0x10u, t0) && t0.generation > 0);
+    load_tlut_bp(0x10u);
+    assert(gx.lookup_tlut(0x10u, t1) && t1.generation == t0.generation);
+    tlut_bytes[0] ^= 0xFFu;
+    load_tlut_bp(0x10u);
+    assert(gx.lookup_tlut(0x10u, t2) && t2.generation > t1.generation);
 }
 
 void test_gx_initial_clear_and_pnmtxidx() {
