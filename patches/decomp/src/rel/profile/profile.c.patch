@@ -1,0 +1,27 @@
+--- a/src/rel/profile/profile.c
++++ b/src/rel/profile/profile.c
+@@ -4409,8 +4409,10 @@ void profile_driver_init(void) {
+     profile_disp_event_id = event_set("DriverProfileDisp", DriverProfileDisp, NULL, 8);
+     profile_next_submode = -1;
+     profileLoadMachine(profile_state.car);
+-    av_load_init_archive_textures(profile_machines[profile_state.car].lods[profile_state.rob_lod_mask].info, profile_machines[profile_state.car].tex[profile_state.color]);
+-    car_init_common_textures(profile_machines[profile_state.car].lods[profile_state.rob_lod_mask].info);
++    /* fzgx-pc: rob_lod_mask is ROB_LOD_MASK(0) = 0x80000000; on 32-bit PPC 0x80000000 * 12 wraps to 0,
++     * indexing lods[0], whereas on 64-bit it indexes +48 GiB past lods[] and segfaults. */
++    av_load_init_archive_textures(profile_machines[profile_state.car].lods[0].info, profile_machines[profile_state.car].tex[profile_state.color]);
++    car_init_common_textures(profile_machines[profile_state.car].lods[0].info);
+     bitmap_load(profile_car_bitmap_ids[profile_state.car]);
+     profileSetPilotView();
+     profile_state.anim_flags = 0;
+@@ -4649,8 +4651,9 @@ void profile_machine_init(void) {
+     profile_next_submode = -1;
+     profileSetMachineView();
+     profileLoadMachine(profile_state.car);
+-    av_load_init_archive_textures(profile_machines[profile_state.car].lods[profile_state.rob_lod_mask].info, profile_machines[profile_state.car].tex[profile_state.color]);
+-    car_init_common_textures(profile_machines[profile_state.car].lods[profile_state.rob_lod_mask].info);
++    /* fzgx-pc: same 32-bit PPC wraparound as profile_driver_init (0x80000000 * sizeof(CarLod) == 0 mod 2^32). */
++    av_load_init_archive_textures(profile_machines[profile_state.car].lods[0].info, profile_machines[profile_state.car].tex[profile_state.color]);
++    car_init_common_textures(profile_machines[profile_state.car].lods[0].info);
+     bitmap_load(profile_car_bitmap_ids[profile_state.car]);
+     profile_state.anim_flags = 0;
+     profile_state.anim_flags |= PROFILE_ANIM_ACTIVE;
